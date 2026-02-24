@@ -1,0 +1,28 @@
+# Dependency folders
+node_modules/
+**/node_modules/
+
+# Python virtual envs
+.venv/
+**/.venv/
+venv/
+**/venv/
+
+# Python cache
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Environment files
+.env
+**/.env
+
+# Build output
+dist/
+build/
+
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

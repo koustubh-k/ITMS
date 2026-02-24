@@ -1,0 +1,1801 @@
+# ITMS — Phase 2 Implementation Guide
+## Resume Parsing · CSV Export · Skill Progression · Multi-Team · Batch AI · Deep Agenticity
+
+> Picks up exactly where Phase 1 left off. Every section references the file it extends.
+> New agentic layer: the system **acts autonomously** — it doesn't just suggest, it schedules, executes, and reports back.
+
+---
+
+## 📦 New Schema Additions (MongoDB)
+
+```
+skillHistory      → userId, skillName, level, recordedAt, source(manual|resume|ai-inferred)
+resumeParses      → userId, rawText, extractedSkills[], extractedDomain, confidence, parsedAt
+agentJobs         → jobId, type(batch_match|skill_scan|gap_alert), status, triggeredBy, payload, result, createdAt, completedAt
+agentMemory       → userId, key, value, updatedAt          ← per-user AI memory/context store
+csvExports        → exportId, requestedBy, type, fileRef, createdAt, status
+```
+
+---
+
+## 🗂️ New Project Structure (additions only)
+
+```
+backend/app/
+├── routers/
+│   ├── resume.py           ← NEW
+│   ├── exports.py          ← NEW
+│   ├── skill_progress.py   ← NEW
+│   └── agent_jobs.py       ← NEW (background job queue)
+├── services/
+│   ├── resume_service.py   ← NEW (PyMuPDF + Groq)
+│   ├── export_service.py   ← NEW (CSV generation)
+│   ├── skill_service.py    ← NEW (progression tracking)
+│   ├── agent_memory.py     ← NEW (per-user AI memory)
+│   ├── batch_service.py    ← NEW (autonomous batch matching)
+│   └── agent_scheduler.py  ← NEW (APScheduler background tasks)
+├── workers/
+│   └── background.py       ← NEW (FastAPI BackgroundTasks orchestration)
+
+frontend/src/
+├── pages/
+│   ├── SkillProgressPage.tsx   ← NEW
+│   ├── ResumeUploadPage.tsx    ← NEW
+│   └── AgentJobsPage.tsx       ← NEW (admin view of all AI jobs)
+├── components/
+│   ├── aceternity/
+│   │   ├── TimelineCard.tsx    ← NEW
+│   │   └── GlowCard.tsx        ← NEW
+│   └── shared/
+│       ├── AgentMemoryPanel.tsx← NEW
+│       └── BatchJobStatus.tsx  ← NEW
+```
+
+---
+
+## FEATURE 1 — Resume Parsing (PyMuPDF + Groq)
+
+### Step 1: Install New Dependencies
+
+```bash
+pip install pymupdf==1.24.3 python-multipart==0.0.9 aiofiles==23.2.1
+```
+
+Add to **requirements.txt**:
+```
+pymupdf==1.24.3
+aiofiles==23.2.1
+```
+
+---
+
+### Step 2: Resume Service
+
+**app/services/resume_service.py**
+```python
+import fitz  # PyMuPDF
+import io
+import json
+from groq import AsyncGroq
+from ..config import settings
+
+groq_client = AsyncGroq(api_key=settings.groq_api_key)
+
+async def extract_text_from_pdf(pdf_bytes: bytes) -> str:
+    """Extract raw text from PDF bytes using PyMuPDF"""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    text = ""
+    for page in doc:
+        text += page.get_text()
+    doc.close()
+    return text.strip()
+
+async def parse_resume_with_groq(raw_text: str) -> dict:
+    """Use Groq to extract structured skills and domain from resume text"""
+    # Truncate to avoid token overflow — resumes rarely need more than 3000 chars
+    truncated = raw_text[:3000]
+    
+    prompt = f"""You are a resume parser. Extract structured information from this resume text.
+
+Resume:
+\"\"\"
+{truncated}
+\"\"\"
+
+Return ONLY valid JSON with this exact structure:
+{{
+  "skills": [
+    {{"name": "Python", "level": "advanced"}},
+    {{"name": "React", "level": "intermediate"}}
+  ],
+  "domain": "Backend Engineering",
+  "interests": ["distributed systems", "open source"],
+  "experienceLevel": "junior",
+  "summary": "One sentence summary of this candidate"
+}}
+
+Rules:
+- skill levels must be: beginner, intermediate, or advanced
+- experienceLevel must be: fresher, junior, or mid
+- Extract only concrete, verifiable technical skills
+- domain should be a broad area like "Frontend", "Data Science", "DevOps", "Mobile", etc.
+- Return NO markdown, NO explanation — pure JSON only."""
+
+    response = await groq_client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.1,   # Very low — we want deterministic extraction
+        max_tokens=800
+    )
+    
+    content = response.choices[0].message.content.strip()
+    # Strip markdown code blocks if Groq wraps them anyway
+    content = content.replace("```json", "").replace("```", "").strip()
+    
+    try:
+        parsed = json.loads(content)
+        return {**parsed, "confidence": 0.85}
+    except json.JSONDecodeError:
+        # Fallback: return empty but valid structure
+        return {
+            "skills": [],
+            "domain": "",
+            "interests": [],
+            "experienceLevel": "fresher",
+            "summary": "",
+            "confidence": 0.0,
+            "rawGroqOutput": content  # Preserve for debugging
+        }
+
+async def merge_resume_into_profile(db, user_id: str, parsed: dict):
+    """
+    Intelligently merge parsed resume data into existing profile.
+    Never overwrite manually-set fields — only add new skills.
+    """
+    existing = await db.internProfiles.find_one({"userId": user_id}) or {}
+    existing_skill_names = {s["name"].lower() for s in existing.get("skills", [])}
+    
+    # Only add skills not already present
+    new_skills = [
+        s for s in parsed.get("skills", [])
+        if s["name"].lower() not in existing_skill_names
+    ]
+    
+    update = {"$push": {"skills": {"$each": new_skills}}}
+    
+    # Only set domain/interests/experienceLevel if not already set
+    set_fields = {}
+    if not existing.get("domain") and parsed.get("domain"):
+        set_fields["domain"] = parsed["domain"]
+    if not existing.get("interests") and parsed.get("interests"):
+        set_fields["interests"] = parsed["interests"]
+    if existing.get("experienceLevel") == "fresher" and parsed.get("experienceLevel") != "fresher":
+        set_fields["experienceLevel"] = parsed["experienceLevel"]
+    
+    if set_fields:
+        update["$set"] = set_fields
+    
+    await db.internProfiles.update_one({"userId": user_id}, update, upsert=True)
+    return {"addedSkills": len(new_skills), "fieldsUpdated": list(set_fields.keys())}
+```
+
+---
+
+### Step 3: Resume Router
+
+**app/routers/resume.py**
+```python
+from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, BackgroundTasks
+from ..database import get_db
+from ..services.auth_service import get_current_user
+from ..services.resume_service import extract_text_from_pdf, parse_resume_with_groq, merge_resume_into_profile
+from ..services.skill_service import record_skill_snapshot
+from ..services.audit_service import log_event
+from datetime import datetime
+import uuid
+
+router = APIRouter(prefix="/resume", tags=["resume"])
+
+MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
+
+@router.post("/upload")
+async def upload_resume(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+    db=Depends(get_db)
+):
+    if current_user["role"] != "intern":
+        raise HTTPException(403, "Only interns can upload resumes")
+    
+    if not file.filename.endswith(".pdf"):
+        raise HTTPException(400, "Only PDF files are supported")
+    
+    contents = await file.read()
+    if len(contents) > MAX_FILE_SIZE:
+        raise HTTPException(400, "File too large (max 5MB)")
+    
+    # Extract text synchronously (fast with PyMuPDF)
+    raw_text = await extract_text_from_pdf(contents)
+    if not raw_text or len(raw_text) < 50:
+        raise HTTPException(400, "Could not extract text from PDF. Please upload a text-based PDF.")
+    
+    # Parse with Groq
+    parsed = await parse_resume_with_groq(raw_text)
+    
+    # Store parse record
+    parse_record = {
+        "parseId": str(uuid.uuid4()),
+        "userId": current_user["userId"],
+        "rawTextLength": len(raw_text),
+        "extractedSkills": parsed.get("skills", []),
+        "extractedDomain": parsed.get("domain", ""),
+        "confidence": parsed.get("confidence", 0),
+        "summary": parsed.get("summary", ""),
+        "parsedAt": datetime.utcnow()
+    }
+    await db.resumeParses.insert_one(parse_record)
+    
+    # Merge into profile in background
+    merge_result = await merge_resume_into_profile(db, current_user["userId"], parsed)
+    
+    # Record skill history snapshot
+    background_tasks.add_task(
+        record_skill_snapshot,
+        db, current_user["userId"], parsed.get("skills", []), "resume"
+    )
+    
+    await log_event(db, current_user["userId"], "RESUME_PARSED", "internProfile", current_user["userId"], {
+        "skillsFound": len(parsed.get("skills", [])),
+        "confidence": parsed.get("confidence", 0)
+    })
+    
+    return {
+        "message": "Resume parsed and profile updated",
+        "parsed": {
+            "skills": parsed.get("skills", []),
+            "domain": parsed.get("domain", ""),
+            "interests": parsed.get("interests", []),
+            "experienceLevel": parsed.get("experienceLevel", ""),
+            "summary": parsed.get("summary", ""),
+            "confidence": parsed.get("confidence", 0)
+        },
+        "mergeResult": merge_result
+    }
+
+@router.get("/history")
+async def get_parse_history(current_user=Depends(get_current_user), db=Depends(get_db)):
+    """See all past resume parses for audit/review"""
+    records = await db.resumeParses.find(
+        {"userId": current_user["userId"]},
+        {"_id": 0, "rawText": 0}
+    ).sort("parsedAt", -1).limit(10).to_list(10)
+    return records
+```
+
+---
+
+## FEATURE 2 — CSV Export for Analytics
+
+### Step 4: Export Service
+
+**app/services/export_service.py**
+```python
+import csv
+import io
+from datetime import datetime
+from typing import Literal
+
+ExportType = Literal["interns", "teams", "placements", "audit", "recommendations"]
+
+async def generate_csv(db, export_type: ExportType, filters: dict = {}) -> tuple[str, str]:
+    """
+    Returns (csv_content_string, suggested_filename)
+    """
+    rows = []
+    filename = f"{export_type}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+    
+    if export_type == "interns":
+        profiles = await db.internProfiles.find({}, {"_id": 0}).to_list(1000)
+        headers = ["userId", "domain", "experienceLevel", "profileStatus", "skillCount", "skills"]
+        for p in profiles:
+            user = await db.users.find_one({"userId": p["userId"]}, {"name": 1, "email": 1})
+            rows.append({
+                "userId": p["userId"],
+                "name": user.get("name", "") if user else "",
+                "email": user.get("email", "") if user else "",
+                "domain": p.get("domain", ""),
+                "experienceLevel": p.get("experienceLevel", ""),
+                "profileStatus": p.get("profileStatus", ""),
+                "skillCount": len(p.get("skills", [])),
+                "skills": "|".join(s["name"] for s in p.get("skills", []))
+            })
+        headers = ["userId", "name", "email", "domain", "experienceLevel", "profileStatus", "skillCount", "skills"]
+    
+    elif export_type == "teams":
+        teams = await db.teams.find({}, {"_id": 0}).to_list(500)
+        headers = ["teamId", "name", "domain", "capacity", "memberCount", "requiredSkills", "leadUserId"]
+        for t in teams:
+            count = await db.memberships.count_documents({"teamId": t["teamId"], "active": True})
+            rows.append({
+                "teamId": t["teamId"],
+                "name": t["name"],
+                "domain": t.get("domain", ""),
+                "capacity": t["capacity"],
+                "memberCount": count,
+                "requiredSkills": "|".join(t.get("requiredSkills", [])),
+                "leadUserId": t["leadUserId"]
+            })
+    
+    elif export_type == "placements":
+        memberships = await db.memberships.find({"active": True}, {"_id": 0}).to_list(2000)
+        headers = ["membershipId", "teamId", "internId", "assignedBy", "type", "assignedAt"]
+        for m in memberships:
+            rows.append({
+                "membershipId": m["membershipId"],
+                "teamId": m["teamId"],
+                "internId": m["internId"],
+                "assignedBy": m["assignedBy"],
+                "type": m.get("type", "manual"),
+                "assignedAt": m["assignedAt"].isoformat() if isinstance(m.get("assignedAt"), datetime) else str(m.get("assignedAt", ""))
+            })
+    
+    elif export_type == "recommendations":
+        recs = await db.recommendations.find({}, {"_id": 0}).to_list(2000)
+        headers = ["recId", "internId", "status", "decidedBy", "decidedAt", "teamCount"]
+        for r in recs:
+            rows.append({
+                "recId": r["recId"],
+                "internId": r["internId"],
+                "status": r.get("status", "pending"),
+                "decidedBy": r.get("decidedBy", ""),
+                "decidedAt": str(r.get("decidedAt", "")),
+                "teamCount": len(r.get("rankedTeams", []))
+            })
+    
+    elif export_type == "audit":
+        logs = await db.auditLogs.find(
+            filters,
+            {"_id": 0}
+        ).sort("createdAt", -1).limit(5000).to_list(5000)
+        headers = ["eventId", "actor", "action", "targetType", "targetId", "createdAt"]
+        for log in logs:
+            rows.append({
+                "eventId": log.get("eventId", ""),
+                "actor": log.get("actor", ""),
+                "action": log.get("action", ""),
+                "targetType": log.get("targetType", ""),
+                "targetId": log.get("targetId", ""),
+                "createdAt": str(log.get("createdAt", ""))
+            })
+    
+    # Write CSV to string buffer
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=headers, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    
+    return output.getvalue(), filename
+```
+
+---
+
+### Step 5: Export Router
+
+**app/routers/exports.py**
+```python
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
+from ..database import get_db
+from ..services.auth_service import require_role, get_current_user
+from ..services.export_service import generate_csv, ExportType
+from ..services.audit_service import log_event
+import io
+
+router = APIRouter(prefix="/exports", tags=["exports"])
+
+@router.get("/csv")
+async def export_csv(
+    type: ExportType = Query(...),
+    current_user=Depends(require_role("admin")),
+    db=Depends(get_db)
+):
+    csv_content, filename = await generate_csv(db, type)
+    
+    await log_event(db, current_user["userId"], "CSV_EXPORT", "export", type)
+    
+    return StreamingResponse(
+        io.StringIO(csv_content),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/available-types")
+async def available_types(current_user=Depends(require_role("admin"))):
+    return {
+        "types": [
+            {"id": "interns", "label": "All Intern Profiles", "description": "Skills, domains, status for all interns"},
+            {"id": "teams", "label": "All Teams", "description": "Team details with current member counts"},
+            {"id": "placements", "label": "Active Placements", "description": "All intern-team assignments"},
+            {"id": "recommendations", "label": "AI Recommendations", "description": "All AI matching results with decisions"},
+            {"id": "audit", "label": "Audit Log", "description": "Last 5000 audit events"},
+        ]
+    }
+```
+
+---
+
+## FEATURE 3 — Skill Progression Tracking
+
+### Step 6: Skill Service
+
+**app/services/skill_service.py**
+```python
+from datetime import datetime
+from typing import List
+import uuid
+
+async def record_skill_snapshot(db, user_id: str, skills: List[dict], source: str = "manual"):
+    """
+    Record a point-in-time snapshot of skills.
+    Called whenever skills change (manual update, resume parse, AI inference).
+    """
+    if not skills:
+        return
+    
+    records = [
+        {
+            "snapshotId": str(uuid.uuid4()),
+            "userId": user_id,
+            "skillName": skill["name"],
+            "level": skill.get("level", "beginner"),
+            "recordedAt": datetime.utcnow(),
+            "source": source  # "manual" | "resume" | "ai-inferred"
+        }
+        for skill in skills
+    ]
+    await db.skillHistory.insert_many(records)
+
+async def get_skill_progression(db, user_id: str) -> dict:
+    """
+    Build a progression timeline per skill showing level changes over time.
+    """
+    raw = await db.skillHistory.find(
+        {"userId": user_id},
+        {"_id": 0}
+    ).sort("recordedAt", 1).to_list(2000)
+    
+    # Group by skill name
+    by_skill = {}
+    for record in raw:
+        name = record["skillName"]
+        if name not in by_skill:
+            by_skill[name] = []
+        by_skill[name].append({
+            "level": record["level"],
+            "recordedAt": record["recordedAt"].isoformat(),
+            "source": record["source"]
+        })
+    
+    # Calculate progression metrics
+    result = []
+    level_order = {"beginner": 1, "intermediate": 2, "advanced": 3}
+    for skill_name, history in by_skill.items():
+        first_level = history[0]["level"]
+        last_level = history[-1]["level"]
+        progressed = level_order.get(last_level, 0) > level_order.get(first_level, 0)
+        result.append({
+            "skillName": skill_name,
+            "currentLevel": last_level,
+            "firstSeen": history[0]["recordedAt"],
+            "lastUpdated": history[-1]["recordedAt"],
+            "progressed": progressed,
+            "history": history
+        })
+    
+    return {"skills": sorted(result, key=lambda x: x["skillName"]), "totalSkills": len(result)}
+
+async def ai_infer_skill_growth(db, groq_client, user_id: str):
+    """
+    Autonomous agent: looks at placement history and team feedback
+    to infer likely skill growth since last snapshot.
+    """
+    profile = await db.internProfiles.find_one({"userId": user_id})
+    if not profile:
+        return
+    
+    memberships = await db.memberships.find(
+        {"internId": user_id, "active": True}, {"_id": 0}
+    ).to_list(20)
+    
+    if not memberships:
+        return  # No team placement — nothing to infer
+    
+    team_domains = []
+    for m in memberships:
+        team = await db.teams.find_one({"teamId": m["teamId"]}, {"domain": 1, "requiredSkills": 1})
+        if team:
+            team_domains.append({
+                "domain": team.get("domain", ""),
+                "skills": team.get("requiredSkills", [])
+            })
+    
+    current_skills = profile.get("skills", [])
+    prompt = f"""An intern has been working in these teams/domains for some time:
+{team_domains}
+
+Their current skill profile:
+{current_skills}
+
+Based on typical skill development in these domains, which NEW skills have they likely developed or improved?
+Return ONLY JSON: {{"inferredSkills": [{{"name": "...", "level": "beginner|intermediate|advanced", "reason": "short reason"}}]}}
+Limit to 3 realistic inferences. Return empty array if nothing is reasonably certain."""
+
+    response = await groq_client.chat.completions.create(
+        model="llama-3.1-8b-instant",  # Use fast model for background inference
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.2,
+        max_tokens=400
+    )
+    
+    import json
+    content = response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
+    try:
+        result = json.loads(content)
+        inferred = result.get("inferredSkills", [])
+        if inferred:
+            await record_skill_snapshot(db, user_id, inferred, source="ai-inferred")
+            # Create a notification to ask the intern to confirm
+            import uuid
+            await db.notifications.insert_one({
+                "notificationId": str(uuid.uuid4()),
+                "userId": user_id,
+                "message": f"🤖 AI inferred {len(inferred)} new skill(s) from your team work. Confirm in your profile!",
+                "type": "skill-inference",
+                "read": False,
+                "payload": {"inferredSkills": inferred},
+                "createdAt": __import__('datetime').datetime.utcnow()
+            })
+    except:
+        pass
+```
+
+---
+
+### Step 7: Skill Progress Router
+
+**app/routers/skill_progress.py**
+```python
+from fastapi import APIRouter, Depends
+from ..database import get_db
+from ..services.auth_service import get_current_user, require_role
+from ..services.skill_service import get_skill_progression, record_skill_snapshot
+from datetime import datetime
+
+router = APIRouter(prefix="/skills", tags=["skills"])
+
+@router.get("/progression")
+async def get_my_progression(current_user=Depends(get_current_user), db=Depends(get_db)):
+    """Get full skill history for the current intern"""
+    return await get_skill_progression(db, current_user["userId"])
+
+@router.get("/progression/{intern_id}", dependencies=[Depends(require_role("lead", "admin"))])
+async def get_intern_progression(intern_id: str, db=Depends(get_db)):
+    return await get_skill_progression(db, intern_id)
+
+@router.post("/update")
+async def update_skills(data: dict, current_user=Depends(get_current_user), db=Depends(get_db)):
+    """
+    When intern manually updates skills — record a snapshot and update profile.
+    data: {skills: [{name, level}]}
+    """
+    if current_user["role"] != "intern":
+        from fastapi import HTTPException
+        raise HTTPException(403, "Only interns update their own skills")
+    
+    skills = data.get("skills", [])
+    await db.internProfiles.update_one(
+        {"userId": current_user["userId"]},
+        {"$set": {"skills": skills, "updatedAt": datetime.utcnow()}},
+        upsert=True
+    )
+    await record_skill_snapshot(db, current_user["userId"], skills, "manual")
+    return {"message": "Skills updated and snapshot recorded", "count": len(skills)}
+
+@router.post("/confirm-inferred")
+async def confirm_inferred_skills(data: dict, current_user=Depends(get_current_user), db=Depends(get_db)):
+    """
+    Intern confirms or rejects AI-inferred skills from notification.
+    data: {skills: [{name, level}], notificationId}
+    """
+    confirmed = data.get("skills", [])
+    if confirmed:
+        existing = await db.internProfiles.find_one({"userId": current_user["userId"]})
+        existing_names = {s["name"].lower() for s in existing.get("skills", [])} if existing else set()
+        new = [s for s in confirmed if s["name"].lower() not in existing_names]
+        if new:
+            await db.internProfiles.update_one(
+                {"userId": current_user["userId"]},
+                {"$push": {"skills": {"$each": new}}}
+            )
+    
+    # Mark notification read
+    notif_id = data.get("notificationId")
+    if notif_id:
+        await db.notifications.update_one({"notificationId": notif_id}, {"$set": {"read": True}})
+    
+    return {"message": f"Confirmed {len(confirmed)} skill(s)"}
+```
+
+---
+
+## FEATURE 4 — Multi-Team Membership
+
+### Step 8: Update Membership Logic
+
+Multi-team is mostly a **policy change** — the schema already supports it. The changes are:
+
+**Update `app/routers/teams.py` — remove the "already in team" global check:**
+
+Replace the `add_member` route's existing check:
+```python
+# OLD (Phase 1) — blocked multi-team entirely
+existing = await db.memberships.find_one({"teamId": team_id, "internId": intern_id, "active": True})
+if existing:
+    raise HTTPException(400, "Intern already in team")
+```
+
+With:
+```python
+# NEW (Phase 2) — allow multi-team but check same team duplicate + cap per intern
+existing_in_this_team = await db.memberships.find_one({"teamId": team_id, "internId": intern_id, "active": True})
+if existing_in_this_team:
+    raise HTTPException(400, "Intern is already a member of this specific team")
+
+# Optional: enforce max teams per intern (configurable — default 3)
+total_teams = await db.memberships.count_documents({"internId": intern_id, "active": True})
+MAX_TEAMS_PER_INTERN = 3
+if total_teams >= MAX_TEAMS_PER_INTERN:
+    raise HTTPException(400, f"Intern is already in {total_teams} teams (max: {MAX_TEAMS_PER_INTERN})")
+```
+
+**Add new route to get intern's teams:**
+```python
+@router.get("/intern/{intern_id}/teams")
+async def get_intern_teams(intern_id: str, current_user=Depends(get_current_user), db=Depends(get_db)):
+    """Get all teams an intern belongs to"""
+    if current_user["role"] == "intern" and current_user["userId"] != intern_id:
+        raise HTTPException(403, "Cannot view another intern's teams")
+    
+    memberships = await db.memberships.find(
+        {"internId": intern_id, "active": True}, {"_id": 0}
+    ).to_list(10)
+    
+    result = []
+    for m in memberships:
+        team = await db.teams.find_one({"teamId": m["teamId"]}, {"_id": 0})
+        if team:
+            team["joinedAt"] = m["assignedAt"]
+            team["assignmentType"] = m.get("type", "manual")
+            result.append(team)
+    
+    return {"teams": result, "count": len(result)}
+```
+
+**Update analytics to reflect multi-team reality:**
+
+Add to `app/routers/analytics.py`:
+```python
+@router.get("/multi-team-stats", dependencies=[Depends(require_role("admin"))])
+async def multi_team_stats(db=Depends(get_db)):
+    """How many interns are in multiple teams?"""
+    pipeline = [
+        {"$match": {"active": True}},
+        {"$group": {"_id": "$internId", "teamCount": {"$sum": 1}}},
+        {"$group": {
+            "_id": None,
+            "avgTeamsPerIntern": {"$avg": "$teamCount"},
+            "multiTeamInterns": {"$sum": {"$cond": [{"$gt": ["$teamCount", 1]}, 1, 0]}},
+            "singleTeamInterns": {"$sum": {"$cond": [{"$eq": ["$teamCount", 1]}, 1, 0]}},
+            "unplacedInterns": {"$sum": {"$cond": [{"$eq": ["$teamCount", 0]}, 1, 0]}}
+        }}
+    ]
+    result = await db.memberships.aggregate(pipeline).to_list(1)
+    return result[0] if result else {}
+```
+
+---
+
+## FEATURE 5 — Batch AI Matching (Autonomous)
+
+This is the most agentic feature: the system **autonomously** finds all unplaced interns and matches them, then queues results for human review — without any manual trigger per intern.
+
+### Step 9: Batch Matching Service
+
+**app/services/batch_service.py**
+```python
+from groq import AsyncGroq
+from datetime import datetime
+from ..config import settings
+from ..services.matching_service import rules_filter, get_ai_recommendations
+from ..services.audit_service import log_event
+import uuid
+
+groq_client = AsyncGroq(api_key=settings.groq_api_key)
+
+async def run_batch_matching(db, triggered_by: str) -> dict:
+    """
+    Fully autonomous: finds unplaced interns with verified profiles,
+    runs AI matching for each, queues all as pending recommendations.
+    """
+    job_id = str(uuid.uuid4())
+    started_at = datetime.utcnow()
+    
+    # Create job record
+    await db.agentJobs.insert_one({
+        "jobId": job_id,
+        "type": "batch_match",
+        "status": "running",
+        "triggeredBy": triggered_by,
+        "createdAt": started_at,
+        "result": None
+    })
+    
+    try:
+        # 1. Find all interns with verified profiles NOT already placed
+        placed_intern_ids = await db.memberships.distinct("internId", {"active": True})
+        unplaced_profiles = await db.internProfiles.find({
+            "userId": {"$nin": placed_intern_ids},
+            "profileStatus": "verified"
+        }, {"_id": 0}).to_list(500)
+        
+        if not unplaced_profiles:
+            await db.agentJobs.update_one(
+                {"jobId": job_id},
+                {"$set": {"status": "completed", "result": {"processed": 0, "message": "No unplaced verified interns found"}, "completedAt": datetime.utcnow()}}
+            )
+            return {"jobId": job_id, "processed": 0}
+        
+        # 2. Load all teams with capacity data once (avoid N+1)
+        all_teams = await db.teams.find({}, {"_id": 0}).to_list(200)
+        for team in all_teams:
+            team["currentCount"] = await db.memberships.count_documents({"teamId": team["teamId"], "active": True})
+        
+        # 3. Process each intern
+        results = {"processed": 0, "matched": 0, "noMatch": 0, "errors": 0, "recIds": []}
+        
+        for profile in unplaced_profiles:
+            try:
+                # Rules filter
+                candidates = await rules_filter(profile, all_teams)
+                if not candidates:
+                    results["noMatch"] += 1
+                    results["processed"] += 1
+                    continue
+                
+                # AI ranking
+                ai_result = await get_ai_recommendations(profile, candidates[:5])
+                
+                # Store as pending recommendation
+                rec_id = str(uuid.uuid4())
+                await db.recommendations.insert_one({
+                    "recId": rec_id,
+                    "internId": profile["userId"],
+                    "candidateTeams": [t["teamId"] for t in candidates],
+                    "rankedTeams": ai_result.get("rankedTeams", []),
+                    "summary": ai_result.get("summary", ""),
+                    "status": "pending",
+                    "requestedBy": "system-batch",
+                    "batchJobId": job_id,
+                    "createdAt": datetime.utcnow()
+                })
+                
+                results["recIds"].append(rec_id)
+                results["matched"] += 1
+                results["processed"] += 1
+                
+            except Exception as e:
+                results["errors"] += 1
+                results["processed"] += 1
+        
+        # 4. Notify all admins about batch completion
+        admins = await db.users.find({"role": "admin"}, {"userId": 1}).to_list(20)
+        for admin in admins:
+            await db.notifications.insert_one({
+                "notificationId": str(uuid.uuid4()),
+                "userId": admin["userId"],
+                "message": f"🤖 Batch matching complete: {results['matched']} interns matched, {results['noMatch']} unmatched. Review pending recommendations.",
+                "type": "batch-complete",
+                "read": False,
+                "createdAt": datetime.utcnow()
+            })
+        
+        # 5. Update job record
+        await db.agentJobs.update_one(
+            {"jobId": job_id},
+            {"$set": {"status": "completed", "result": results, "completedAt": datetime.utcnow()}}
+        )
+        await log_event(db, triggered_by, "BATCH_MATCH_COMPLETE", "agentJob", job_id, results)
+        
+        return {"jobId": job_id, **results}
+    
+    except Exception as e:
+        await db.agentJobs.update_one(
+            {"jobId": job_id},
+            {"$set": {"status": "failed", "result": {"error": str(e)}, "completedAt": datetime.utcnow()}}
+        )
+        raise
+
+async def run_skill_gap_scan(db, triggered_by: str) -> dict:
+    """
+    Autonomous agent: scans all teams for skill gaps and
+    notifies team leads proactively.
+    """
+    job_id = str(uuid.uuid4())
+    await db.agentJobs.insert_one({
+        "jobId": job_id, "type": "skill_scan", "status": "running",
+        "triggeredBy": triggered_by, "createdAt": datetime.utcnow(), "result": None
+    })
+    
+    teams = await db.teams.find({}, {"_id": 0}).to_list(200)
+    gap_reports = []
+    
+    for team in teams:
+        members = await db.memberships.find({"teamId": team["teamId"], "active": True}).to_list(100)
+        covered = set()
+        for m in members:
+            profile = await db.internProfiles.find_one({"userId": m["internId"]})
+            if profile:
+                for s in profile.get("skills", []):
+                    covered.add(s["name"].lower())
+        
+        required = {s.lower() for s in team.get("requiredSkills", [])}
+        gaps = required - covered
+        
+        if gaps:
+            gap_reports.append({
+                "teamId": team["teamId"],
+                "teamName": team["name"],
+                "gaps": list(gaps),
+                "coveragePercent": round((len(required) - len(gaps)) / max(len(required), 1) * 100)
+            })
+            # Notify team lead
+            await db.notifications.insert_one({
+                "notificationId": str(uuid.uuid4()),
+                "userId": team["leadUserId"],
+                "message": f"⚠️ Team '{team['name']}' is missing skills: {', '.join(gaps)}. Consider running AI matching.",
+                "type": "skill-gap",
+                "read": False,
+                "payload": {"gaps": list(gaps), "teamId": team["teamId"]},
+                "createdAt": datetime.utcnow()
+            })
+    
+    result = {"teamsScanned": len(teams), "teamsWithGaps": len(gap_reports), "gaps": gap_reports}
+    await db.agentJobs.update_one(
+        {"jobId": job_id},
+        {"$set": {"status": "completed", "result": result, "completedAt": datetime.utcnow()}}
+    )
+    return {"jobId": job_id, **result}
+```
+
+---
+
+### Step 10: Scheduler (Autonomous Periodic Jobs)
+
+**app/services/agent_scheduler.py**
+```python
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from ..database import get_db
+from .batch_service import run_batch_matching, run_skill_gap_scan
+from .skill_service import ai_infer_skill_growth
+from groq import AsyncGroq
+from ..config import settings
+
+scheduler = AsyncIOScheduler()
+groq_client = AsyncGroq(api_key=settings.groq_api_key)
+
+async def scheduled_batch_match():
+    """Runs every Monday at 8am — batch match all unplaced interns"""
+    db = get_db()
+    await run_batch_matching(db, triggered_by="scheduler")
+
+async def scheduled_skill_scan():
+    """Runs every Wednesday at 9am — scan all teams for skill gaps"""
+    db = get_db()
+    await run_skill_gap_scan(db, triggered_by="scheduler")
+
+async def scheduled_skill_inference():
+    """Runs every Sunday — infer skill growth for all active interns"""
+    db = get_db()
+    placed_interns = await db.memberships.distinct("internId", {"active": True})
+    for intern_id in placed_interns:
+        await ai_infer_skill_growth(db, groq_client, intern_id)
+
+def start_scheduler():
+    scheduler.add_job(scheduled_batch_match, CronTrigger(day_of_week="mon", hour=8))
+    scheduler.add_job(scheduled_skill_scan, CronTrigger(day_of_week="wed", hour=9))
+    scheduler.add_job(scheduled_skill_inference, CronTrigger(day_of_week="sun", hour=2))
+    scheduler.start()
+    print("✅ Agent scheduler started (batch match Mon 8am, skill scan Wed 9am, inference Sun 2am)")
+```
+
+**Install APScheduler:**
+```bash
+pip install apscheduler==3.10.4
+```
+
+**Update `app/main.py` lifespan:**
+```python
+from .services.agent_scheduler import start_scheduler, scheduler
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await connect_db()
+    start_scheduler()        # ← Add this
+    yield
+    scheduler.shutdown()     # ← Add this
+    await close_db()
+```
+
+---
+
+### Step 11: Agent Jobs Router
+
+**app/routers/agent_jobs.py**
+```python
+from fastapi import APIRouter, Depends, BackgroundTasks
+from ..database import get_db
+from ..services.auth_service import get_current_user, require_role
+from ..services.batch_service import run_batch_matching, run_skill_gap_scan
+
+router = APIRouter(prefix="/agent-jobs", tags=["agent-jobs"])
+
+@router.post("/batch-match", dependencies=[Depends(require_role("admin"))])
+async def trigger_batch_match(
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db=Depends(get_db)
+):
+    """Manually trigger batch matching — runs in background"""
+    import asyncio
+    background_tasks.add_task(run_batch_matching, db, current_user["userId"])
+    return {"message": "Batch matching job started. You'll be notified when complete."}
+
+@router.post("/skill-scan", dependencies=[Depends(require_role("admin"))])
+async def trigger_skill_scan(
+    background_tasks: BackgroundTasks,
+    current_user=Depends(get_current_user),
+    db=Depends(get_db)
+):
+    background_tasks.add_task(run_skill_gap_scan, db, current_user["userId"])
+    return {"message": "Skill gap scan started. Team leads will be notified of gaps."}
+
+@router.get("/", dependencies=[Depends(require_role("admin"))])
+async def list_jobs(db=Depends(get_db)):
+    jobs = await db.agentJobs.find({}, {"_id": 0}).sort("createdAt", -1).limit(50).to_list(50)
+    return jobs
+
+@router.get("/{job_id}", dependencies=[Depends(require_role("admin"))])
+async def get_job(job_id: str, db=Depends(get_db)):
+    job = await db.agentJobs.find_one({"jobId": job_id}, {"_id": 0})
+    return job or {}
+```
+
+---
+
+## FEATURE 6 — Deep Agenticity Layer
+
+### Step 12: Agent Memory (Per-User Context Persistence)
+
+The AI now **remembers** things about each user across sessions.
+
+**app/services/agent_memory.py**
+```python
+from datetime import datetime
+from typing import Any
+
+async def remember(db, user_id: str, key: str, value: Any):
+    """Store a memory for a user — persists across sessions"""
+    await db.agentMemory.update_one(
+        {"userId": user_id, "key": key},
+        {"$set": {"value": value, "updatedAt": datetime.utcnow()}},
+        upsert=True
+    )
+
+async def recall(db, user_id: str, key: str, default=None) -> Any:
+    record = await db.agentMemory.find_one({"userId": user_id, "key": key})
+    return record["value"] if record else default
+
+async def recall_all(db, user_id: str) -> dict:
+    records = await db.agentMemory.find({"userId": user_id}, {"_id": 0}).to_list(100)
+    return {r["key"]: r["value"] for r in records}
+
+async def forget(db, user_id: str, key: str):
+    await db.agentMemory.delete_one({"userId": user_id, "key": key})
+```
+
+**Update `app/routers/agent.py` — inject memory into every chat:**
+```python
+from ..services.agent_memory import recall_all, remember
+
+@router.post("/chat")
+async def agent_chat(data: dict, current_user=Depends(get_current_user), db=Depends(get_db)):
+    # Recall user's memory
+    memory = await recall_all(db, current_user["userId"])
+    
+    # ... (existing context building code) ...
+    
+    # Inject memory into context
+    if memory:
+        context["memory"] = memory
+    
+    # After streaming — extract and save any new memories mentioned
+    # This happens via a separate background call after streaming completes
+    messages_for_memory = data.get("messages", [])
+    
+    # Async: extract memories from conversation
+    async def save_memories_from_chat():
+        if len(messages_for_memory) >= 2:
+            last_user_msg = messages_for_memory[-1]["content"] if messages_for_memory else ""
+            await _extract_and_save_memories(db, current_user["userId"], last_user_msg)
+    
+    # ... streaming code unchanged ...
+
+async def _extract_and_save_memories(db, user_id: str, user_message: str):
+    """Lightweight call to extract memorable facts from what user said"""
+    from groq import AsyncGroq
+    from ..config import settings
+    from ..services.agent_memory import remember
+    
+    groq_client = AsyncGroq(api_key=settings.groq_api_key)
+    
+    prompt = f"""Extract key facts worth remembering about this user from their message.
+Message: "{user_message}"
+
+Return ONLY JSON: {{"memories": [{{"key": "short_key", "value": "fact to remember"}}]}}
+Only extract clear, factual preferences or information. Return empty array if nothing memorable.
+Examples of good memories: preferred_domain, career_goal, learning_style, timezone
+Max 2 memories."""
+
+    try:
+        response = await groq_client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1, max_tokens=200
+        )
+        import json
+        content = response.choices[0].message.content.replace("```json", "").replace("```", "").strip()
+        result = json.loads(content)
+        for mem in result.get("memories", []):
+            await remember(db, user_id, mem["key"], mem["value"])
+    except:
+        pass  # Memory extraction is best-effort
+```
+
+---
+
+### Step 13: Autonomous Alert Agent
+
+**Add to `app/services/agent_scheduler.py`:**
+
+```python
+async def scheduled_alert_scan():
+    """
+    Runs daily — scans for anomalies and proactively alerts admins.
+    Examples: intern stuck in draft too long, team over capacity, zero-match interns.
+    """
+    db = get_db()
+    from datetime import timedelta
+    
+    alerts = []
+    
+    # 1. Interns with profile in "submitted" status for >7 days without verification
+    cutoff = datetime.utcnow() - timedelta(days=7)
+    stale_submitted = await db.internProfiles.count_documents({
+        "profileStatus": "submitted",
+        "updatedAt": {"$lt": cutoff}
+    })
+    if stale_submitted > 0:
+        alerts.append(f"⚠️ {stale_submitted} intern profile(s) submitted >7 days ago and not yet verified")
+    
+    # 2. Teams at 100% capacity (no room for new interns)
+    teams = await db.teams.find({}).to_list(200)
+    full_teams = 0
+    for t in teams:
+        count = await db.memberships.count_documents({"teamId": t["teamId"], "active": True})
+        if count >= t["capacity"]:
+            full_teams += 1
+    if full_teams > 0:
+        alerts.append(f"ℹ️ {full_teams} team(s) are at full capacity")
+    
+    # 3. Pending recommendations >3 days old
+    rec_cutoff = datetime.utcnow() - timedelta(days=3)
+    stale_recs = await db.recommendations.count_documents({
+        "status": "pending",
+        "createdAt": {"$lt": rec_cutoff}
+    })
+    if stale_recs > 0:
+        alerts.append(f"🔴 {stale_recs} AI recommendation(s) pending for >3 days without decision")
+    
+    if alerts:
+        admins = await db.users.find({"role": "admin"}, {"userId": 1}).to_list(20)
+        for admin in admins:
+            for alert_msg in alerts:
+                await db.notifications.insert_one({
+                    "notificationId": str(uuid.uuid4()),
+                    "userId": admin["userId"],
+                    "message": alert_msg,
+                    "type": "system-alert",
+                    "read": False,
+                    "createdAt": datetime.utcnow()
+                })
+
+# Add to start_scheduler():
+scheduler.add_job(scheduled_alert_scan, CronTrigger(hour=7))  # Daily at 7am
+```
+
+---
+
+### Step 14: Agentic Summarizer (Weekly Digest)
+
+```python
+async def generate_weekly_digest(db, groq_client) -> str:
+    """
+    Every Friday — AI generates a natural language weekly summary for each admin.
+    """
+    total_interns = await db.users.count_documents({"role": "intern"})
+    total_teams = await db.teams.count_documents({})
+    new_placements = await db.memberships.count_documents({
+        "assignedAt": {"$gte": datetime.utcnow() - __import__('datetime').timedelta(days=7)}
+    })
+    pending_recs = await db.recommendations.count_documents({"status": "pending"})
+    ai_accepted = await db.recommendations.count_documents({"status": "accepted"})
+    ai_overridden = await db.recommendations.count_documents({"status": "overridden"})
+    
+    prompt = f"""Write a concise, friendly weekly operations digest for an intern management platform admin.
+
+Platform stats this week:
+- Total interns: {total_interns}
+- Total teams: {total_teams}  
+- New placements this week: {new_placements}
+- Pending AI recommendations: {pending_recs}
+- AI recommendations accepted: {ai_accepted}, overridden: {ai_overridden}
+
+Write 3-4 sentences max. Be specific, actionable, and conversational. Highlight what needs attention."""
+
+    response = await groq_client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7, max_tokens=300
+    )
+    return response.choices[0].message.content
+
+# Add to start_scheduler():
+async def scheduled_weekly_digest():
+    db = get_db()
+    digest = await generate_weekly_digest(db, groq_client)
+    admins = await db.users.find({"role": "admin"}, {"userId": 1}).to_list(20)
+    for admin in admins:
+        await db.notifications.insert_one({
+            "notificationId": str(uuid.uuid4()),
+            "userId": admin["userId"],
+            "message": f"📊 Weekly Digest: {digest}",
+            "type": "weekly-digest",
+            "read": False,
+            "createdAt": datetime.utcnow()
+        })
+
+scheduler.add_job(scheduled_weekly_digest, CronTrigger(day_of_week="fri", hour=17))
+```
+
+---
+
+## PHASE 2 FRONTEND ADDITIONS
+
+### Step 15: Resume Upload Page
+
+**src/pages/ResumeUploadPage.tsx**
+```tsx
+import { useState, useCallback } from "react";
+import { useDropzone } from "react-dropzone";
+import { motion, AnimatePresence } from "framer-motion";
+import { Upload, FileText, CheckCircle, Sparkles, Loader2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import api from "@/lib/api";
+import { toast } from "sonner";
+
+// npm install react-dropzone
+export default function ResumeUploadPage() {
+  const [uploading, setUploading] = useState(false);
+  const [result, setResult] = useState<any>(null);
+  const [progress, setProgress] = useState(0);
+
+  const onDrop = useCallback(async (accepted: File[]) => {
+    if (!accepted[0]) return;
+    const file = accepted[0];
+    if (!file.name.endsWith(".pdf")) {
+      toast.error("Please upload a PDF file");
+      return;
+    }
+
+    setUploading(true);
+    setProgress(20);
+
+    const form = new FormData();
+    form.append("file", file);
+
+    try {
+      setProgress(50);
+      const { data } = await api.post("/resume/upload", form, {
+        headers: { "Content-Type": "multipart/form-data" }
+      });
+      setProgress(100);
+      setResult(data);
+      toast.success("Resume parsed and profile updated! 🎉");
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  }, []);
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop, accept: { "application/pdf": [".pdf"] }, maxFiles: 1
+  });
+
+  const levelColor: Record<string, string> = {
+    advanced: "bg-emerald-100 text-emerald-800",
+    intermediate: "bg-blue-100 text-blue-800",
+    beginner: "bg-slate-100 text-slate-700"
+  };
+
+  return (
+    <div className="p-8 max-w-2xl">
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+          <FileText className="text-indigo-600" /> Resume Parser
+        </h1>
+        <p className="text-slate-500 text-sm mt-1">
+          Upload your PDF resume — AI will extract skills and update your profile automatically
+        </p>
+      </div>
+
+      {/* Dropzone */}
+      {!result && (
+        <div
+          {...getRootProps()}
+          className={`border-2 border-dashed rounded-2xl p-12 text-center cursor-pointer transition-colors ${
+            isDragActive ? "border-indigo-500 bg-indigo-50" : "border-slate-300 hover:border-indigo-400 hover:bg-slate-50"
+          }`}
+        >
+          <input {...getInputProps()} />
+          {uploading ? (
+            <div className="space-y-4">
+              <Loader2 className="mx-auto animate-spin text-indigo-600" size={40} />
+              <p className="text-slate-600 font-medium">Parsing with AI...</p>
+              <Progress value={progress} className="w-48 mx-auto" />
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <Upload className="mx-auto text-slate-400" size={40} />
+              <p className="text-slate-700 font-medium">
+                {isDragActive ? "Drop your resume here" : "Drag & drop your resume PDF"}
+              </p>
+              <p className="text-slate-400 text-sm">or click to browse — max 5MB</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Result */}
+      <AnimatePresence>
+        {result && (
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-4 mt-4">
+            {/* AI Summary */}
+            {result.parsed.summary && (
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50 p-4">
+                <div className="flex items-center gap-2 text-indigo-700 font-semibold mb-2 text-sm">
+                  <Sparkles size={16} /> AI Summary
+                </div>
+                <p className="text-indigo-800 text-sm">{result.parsed.summary}</p>
+              </div>
+            )}
+
+            {/* Confidence */}
+            <div className="flex items-center gap-3">
+              <span className="text-sm text-slate-500">Parse confidence</span>
+              <Progress value={result.parsed.confidence * 100} className="h-2 w-32" />
+              <span className="text-sm font-medium">{Math.round(result.parsed.confidence * 100)}%</span>
+            </div>
+
+            {/* Extracted Skills */}
+            <div className="rounded-xl border bg-white p-5">
+              <h3 className="font-semibold text-slate-900 mb-3">Extracted Skills ({result.parsed.skills.length})</h3>
+              <div className="flex flex-wrap gap-2">
+                {result.parsed.skills.map((s: any) => (
+                  <span key={s.name} className={`px-3 py-1 rounded-full text-xs font-medium ${levelColor[s.level] || levelColor.beginner}`}>
+                    {s.name} · {s.level}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Merge result */}
+            <div className="rounded-xl border bg-emerald-50 border-emerald-200 p-4 flex items-center gap-3">
+              <CheckCircle className="text-emerald-600 flex-shrink-0" size={20} />
+              <div className="text-sm text-emerald-800">
+                <strong>{result.mergeResult.addedSkills} new skill(s)</strong> added to your profile.
+                {result.mergeResult.fieldsUpdated.length > 0 && (
+                  <span> Also updated: {result.mergeResult.fieldsUpdated.join(", ")}.</span>
+                )}
+              </div>
+            </div>
+
+            <Button variant="outline" onClick={() => setResult(null)}>Upload Another</Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+```
+
+---
+
+### Step 16: Skill Progression Page
+
+**src/components/aceternity/TimelineCard.tsx**
+```tsx
+import { motion } from "framer-motion";
+
+const levelWidth = { beginner: "33%", intermediate: "66%", advanced: "100%" };
+const levelColor = { beginner: "bg-slate-400", intermediate: "bg-blue-500", advanced: "bg-emerald-500" };
+
+export function SkillTimeline({ skill }: { skill: any }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, x: -20 }}
+      animate={{ opacity: 1, x: 0 }}
+      className="rounded-xl border border-slate-200 bg-white p-4"
+    >
+      <div className="flex items-center justify-between mb-2">
+        <div>
+          <span className="font-medium text-slate-900">{skill.skillName}</span>
+          {skill.progressed && (
+            <span className="ml-2 text-xs text-emerald-600 font-medium">↑ Progressed</span>
+          )}
+        </div>
+        <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+          skill.currentLevel === "advanced" ? "bg-emerald-100 text-emerald-700" :
+          skill.currentLevel === "intermediate" ? "bg-blue-100 text-blue-700" :
+          "bg-slate-100 text-slate-600"
+        }`}>
+          {skill.currentLevel}
+        </span>
+      </div>
+
+      {/* Progress bar */}
+      <div className="h-2 bg-slate-100 rounded-full overflow-hidden mb-3">
+        <motion.div
+          className={`h-full rounded-full ${levelColor[skill.currentLevel as keyof typeof levelColor]}`}
+          initial={{ width: 0 }}
+          animate={{ width: levelWidth[skill.currentLevel as keyof typeof levelWidth] }}
+          transition={{ duration: 0.8, ease: "easeOut" }}
+        />
+      </div>
+
+      {/* History timeline */}
+      {skill.history.length > 1 && (
+        <div className="flex items-center gap-1 overflow-x-auto">
+          {skill.history.map((h: any, i: number) => (
+            <div key={i} className="flex items-center gap-1 flex-shrink-0">
+              <div className="text-center">
+                <div className={`w-2 h-2 rounded-full mx-auto ${
+                  h.source === "resume" ? "bg-indigo-400" :
+                  h.source === "ai-inferred" ? "bg-amber-400" : "bg-slate-400"
+                }`} />
+                <p className="text-[10px] text-slate-400 mt-0.5 w-16 truncate">{h.level}</p>
+              </div>
+              {i < skill.history.length - 1 && <div className="w-6 h-px bg-slate-200" />}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="flex items-center gap-3 mt-2">
+        {[{c:"bg-indigo-400",l:"Resume"},{c:"bg-amber-400",l:"AI Inferred"},{c:"bg-slate-400",l:"Manual"}].map(({c,l}) => (
+          <div key={l} className="flex items-center gap-1">
+            <div className={`w-1.5 h-1.5 rounded-full ${c}`} />
+            <span className="text-[10px] text-slate-400">{l}</span>
+          </div>
+        ))}
+      </div>
+    </motion.div>
+  );
+}
+```
+
+**src/pages/SkillProgressPage.tsx**
+```tsx
+import { useQuery } from "@tanstack/react-query";
+import { SkillTimeline } from "@/components/aceternity/TimelineCard";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TrendingUp } from "lucide-react";
+import api from "@/lib/api";
+
+export default function SkillProgressPage() {
+  const { data, isLoading } = useQuery({
+    queryKey: ["skill-progression"],
+    queryFn: () => api.get("/skills/progression").then(r => r.data)
+  });
+
+  const progressed = data?.skills.filter((s: any) => s.progressed) || [];
+
+  return (
+    <div className="p-8 max-w-3xl">
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+          <TrendingUp className="text-indigo-600" /> Skill Progression
+        </h1>
+        <p className="text-slate-500 text-sm mt-1">
+          Your skill growth over time — sourced from manual updates, resume parses, and AI inferences
+        </p>
+      </div>
+
+      {isLoading ? (
+        <div className="space-y-3">
+          {[1,2,3].map(i => <Skeleton key={i} className="h-24 rounded-xl" />)}
+        </div>
+      ) : (
+        <>
+          {progressed.length > 0 && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 mb-6">
+              <p className="text-emerald-800 font-semibold text-sm">
+                🎉 You've progressed in {progressed.length} skill(s): {progressed.map((s: any) => s.skillName).join(", ")}
+              </p>
+            </div>
+          )}
+          <div className="grid gap-3">
+            {data?.skills.map((skill: any) => (
+              <SkillTimeline key={skill.skillName} skill={skill} />
+            ))}
+          </div>
+          {data?.skills.length === 0 && (
+            <p className="text-slate-400 text-center py-12">No skill history yet. Update your profile or upload your resume to get started.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+```
+
+---
+
+### Step 17: Agent Jobs Page (Admin)
+
+**src/components/aceternity/GlowCard.tsx**
+```tsx
+import { motion } from "framer-motion";
+import { cn } from "@/lib/utils";
+
+export function GlowCard({ children, className, glowColor = "indigo" }: {
+  children: React.ReactNode; className?: string; glowColor?: "indigo"|"emerald"|"amber"|"red"
+}) {
+  const glow = {
+    indigo: "hover:shadow-indigo-100",
+    emerald: "hover:shadow-emerald-100",
+    amber: "hover:shadow-amber-100",
+    red: "hover:shadow-red-100"
+  }[glowColor];
+
+  return (
+    <motion.div
+      whileHover={{ y: -2 }}
+      className={cn("rounded-xl border bg-white p-5 shadow-sm hover:shadow-lg transition-all duration-200", glow, className)}
+    >
+      {children}
+    </motion.div>
+  );
+}
+```
+
+**src/pages/AgentJobsPage.tsx**
+```tsx
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { GlowCard } from "@/components/aceternity/GlowCard";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Bot, Play, RefreshCw, Zap, Search } from "lucide-react";
+import api from "@/lib/api";
+import { toast } from "sonner";
+import { formatDistanceToNow } from "date-fns";
+
+const statusColor: Record<string, string> = {
+  running: "bg-blue-100 text-blue-700",
+  completed: "bg-emerald-100 text-emerald-700",
+  failed: "bg-red-100 text-red-700"
+};
+
+export default function AgentJobsPage() {
+  const qc = useQueryClient();
+  const { data: jobs = [], isLoading } = useQuery({
+    queryKey: ["agent-jobs"],
+    queryFn: () => api.get("/agent-jobs/").then(r => r.data),
+    refetchInterval: 5000  // Poll every 5s while jobs may be running
+  });
+
+  const batchMatch = useMutation({
+    mutationFn: () => api.post("/agent-jobs/batch-match"),
+    onSuccess: () => { toast.success("Batch matching started!"); qc.invalidateQueries({ queryKey: ["agent-jobs"] }); }
+  });
+
+  const skillScan = useMutation({
+    mutationFn: () => api.post("/agent-jobs/skill-scan"),
+    onSuccess: () => { toast.success("Skill gap scan started!"); qc.invalidateQueries({ queryKey: ["agent-jobs"] }); }
+  });
+
+  return (
+    <div className="p-8 max-w-4xl">
+      <div className="mb-6 flex items-start justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <Bot className="text-indigo-600" /> Agent Control Center
+          </h1>
+          <p className="text-slate-500 text-sm mt-1">Trigger and monitor autonomous AI jobs</p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => qc.invalidateQueries({ queryKey: ["agent-jobs"] })}>
+          <RefreshCw size={14} className="mr-1" /> Refresh
+        </Button>
+      </div>
+
+      {/* Trigger Panel */}
+      <div className="grid grid-cols-2 gap-4 mb-8">
+        <GlowCard glowColor="indigo">
+          <div className="flex items-center gap-3 mb-3">
+            <div className="w-10 h-10 rounded-lg bg-indigo-100 flex items-center justify-center">
+              <Zap size={20} className="text-indigo-600" />
+            </div>
+            <div>
+              <h3 className="font-semibold text-slate-900">Batch AI Matching</h3>
+              <p className="text-xs text-slate-500">Auto-match all unplaced verified interns</p>
+            </div>
+          </div>
+          <Button
+            onClick={() => batchMatch.mutate()}
+            disabled={batchMatch.isPending}
+            className="w-full bg-indigo-600 hover:bg-indigo-700"
+          >
+            <Play size={16} className="mr-2" />
+            {batchMatch.isPending ? "Starting..." : "Run Batch Match"}
+          </Button>
+        </GlowCard>
+
+        <GlowCard glowColor="amber">
+          <div className="flex items-center gap-3 mb-3">
+            <div className="w-10 h-10 rounded-lg bg-amber-100 flex items-center justify-center">
+              <Search size={20} className="text-amber-600" />
+            </div>
+            <div>
+              <h3 className="font-semibold text-slate-900">Skill Gap Scan</h3>
+              <p className="text-xs text-slate-500">Notify leads of missing required skills</p>
+            </div>
+          </div>
+          <Button
+            onClick={() => skillScan.mutate()}
+            disabled={skillScan.isPending}
+            className="w-full bg-amber-500 hover:bg-amber-600"
+          >
+            <Play size={16} className="mr-2" />
+            {skillScan.isPending ? "Starting..." : "Run Skill Scan"}
+          </Button>
+        </GlowCard>
+      </div>
+
+      {/* Scheduled Jobs Info */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 mb-6 text-sm text-slate-600">
+        <p className="font-medium text-slate-800 mb-1">🗓 Scheduled Autonomous Jobs</p>
+        <div className="space-y-1 text-xs">
+          <p>• <strong>Every Monday 8:00 AM</strong> — Batch match all unplaced interns</p>
+          <p>• <strong>Every Wednesday 9:00 AM</strong> — Team skill gap scan</p>
+          <p>• <strong>Every Sunday 2:00 AM</strong> — AI skill growth inference for all placed interns</p>
+          <p>• <strong>Every Friday 5:00 PM</strong> — Weekly digest sent to admins</p>
+          <p>• <strong>Daily 7:00 AM</strong> — Platform health alert scan</p>
+        </div>
+      </div>
+
+      {/* Job History */}
+      <h2 className="font-semibold text-slate-900 mb-3">Job History</h2>
+      <div className="space-y-3">
+        {isLoading ? (
+          <p className="text-slate-400 text-sm">Loading...</p>
+        ) : jobs.length === 0 ? (
+          <p className="text-slate-400 text-sm text-center py-8">No jobs run yet. Trigger one above.</p>
+        ) : (
+          jobs.map((job: any) => (
+            <div key={job.jobId} className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusColor[job.status]}`}>
+                    {job.status}
+                  </span>
+                  <span className="font-medium text-slate-900 text-sm capitalize">{job.type.replace("_", " ")}</span>
+                  <span className="text-xs text-slate-400">by {job.triggeredBy === "scheduler" ? "⏰ scheduler" : "👤 admin"}</span>
+                </div>
+                <span className="text-xs text-slate-400">
+                  {formatDistanceToNow(new Date(job.createdAt), { addSuffix: true })}
+                </span>
+              </div>
+              {job.result && (
+                <div className="mt-2 text-xs text-slate-600 bg-slate-50 rounded-lg p-2">
+                  {job.type === "batch_match" && job.result.processed !== undefined && (
+                    <span>Processed: {job.result.processed} · Matched: {job.result.matched} · No match: {job.result.noMatch} · Errors: {job.result.errors}</span>
+                  )}
+                  {job.type === "skill_scan" && (
+                    <span>Scanned: {job.result.teamsScanned} teams · {job.result.teamsWithGaps} with gaps</span>
+                  )}
+                  {job.result.message && <span>{job.result.message}</span>}
+                  {job.result.error && <span className="text-red-600">{job.result.error}</span>}
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### Step 18: Agent Memory Panel
+
+**src/components/shared/AgentMemoryPanel.tsx**
+```tsx
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Brain, Trash2 } from "lucide-react";
+import api from "@/lib/api";
+
+export function AgentMemoryPanel() {
+  const qc = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["agent-memory"],
+    queryFn: () => api.get("/agent/memory").then(r => r.data)
+  });
+
+  const forget = useMutation({
+    mutationFn: (key: string) => api.delete(`/agent/memory/${key}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["agent-memory"] })
+  });
+
+  const entries = Object.entries(data?.memory || {});
+  if (!entries.length) return null;
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-4">
+      <div className="flex items-center gap-2 mb-3">
+        <Brain size={16} className="text-indigo-600" />
+        <span className="font-semibold text-slate-900 text-sm">AI Remembers About You</span>
+      </div>
+      <div className="space-y-2">
+        {entries.map(([key, value]) => (
+          <div key={key} className="flex items-center justify-between text-sm">
+            <div>
+              <span className="text-slate-500 text-xs capitalize">{key.replace(/_/g, " ")}: </span>
+              <span className="text-slate-800">{String(value)}</span>
+            </div>
+            <button onClick={() => forget.mutate(key)} className="text-slate-300 hover:text-red-400 ml-2">
+              <Trash2 size={12} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+**Add memory endpoints to `app/routers/agent.py`:**
+```python
+from ..services.agent_memory import recall_all, forget
+
+@router.get("/memory")
+async def get_memory(current_user=Depends(get_current_user), db=Depends(get_db)):
+    memory = await recall_all(db, current_user["userId"])
+    return {"memory": memory}
+
+@router.delete("/memory/{key}")
+async def delete_memory(key: str, current_user=Depends(get_current_user), db=Depends(get_db)):
+    await forget(db, current_user["userId"], key)
+    return {"message": f"Forgot '{key}'"}
+```
+
+---
+
+### Step 19: Updated App Router (Phase 2 additions)
+
+Add these routes to **src/App.tsx**:
+```tsx
+import ResumeUploadPage from "./pages/ResumeUploadPage";
+import SkillProgressPage from "./pages/SkillProgressPage";
+import AgentJobsPage from "./pages/AgentJobsPage";
+
+// Inside the Layout route:
+<Route path="resume" element={<ResumeUploadPage />} />
+<Route path="skills" element={<SkillProgressPage />} />
+<Route path="agent-jobs" element={<AgentJobsPage />} />
+```
+
+Add to the sidebar nav items in **Layout.tsx**:
+```tsx
+{ to: "/resume", label: "Resume Upload", icon: FileText },      // intern only
+{ to: "/skills", label: "Skill Progress", icon: TrendingUp },   // intern only
+{ to: "/agent-jobs", label: "Agent Jobs", icon: Bot },          // admin only
+```
+
+---
+
+### Step 20: Register All New Routers in main.py
+
+```python
+from .routers import resume, exports, skill_progress, agent_jobs
+
+app.include_router(resume.router)
+app.include_router(exports.router)
+app.include_router(skill_progress.router)
+app.include_router(agent_jobs.router)
+```
+
+---
+
+### Step 21: New MongoDB Indexes for Performance
+
+Add to `database.py` `connect_db()`:
+```python
+await db.skillHistory.create_index([("userId", 1), ("recordedAt", -1)])
+await db.skillHistory.create_index([("userId", 1), ("skillName", 1)])
+await db.agentJobs.create_index([("type", 1), ("status", 1)])
+await db.agentJobs.create_index("createdAt")
+await db.agentMemory.create_index([("userId", 1), ("key", 1)], unique=True)
+await db.resumeParses.create_index([("userId", 1), ("parsedAt", -1)])
+```
+
+---
+
+## Full Agenticity Summary
+
+| Agent Capability | Trigger | Who Benefits |
+|---|---|---|
+| Streaming AI chat (with memory) | Any user message | All roles |
+| Resume → profile auto-merge | PDF upload | Intern |
+| AI skill inference from team work | Weekly (Sunday 2am) | Intern |
+| Skill inference confirmation | Notification | Intern |
+| Proactive profile improvement hints | Dashboard load | Intern |
+| Batch match all unplaced interns | Monday 8am / manual | Admin |
+| Team skill gap scan + lead notification | Wednesday 9am / manual | Lead |
+| Stale profile / pending rec alerts | Daily 7am | Admin |
+| Weekly natural language digest | Friday 5pm | Admin |
+| Memory extraction from chat | Every chat message | All roles |
+| Anomaly detection (capacity, stale) | Daily | Admin |
+| AI recommendation ranking + rationale | On-demand | Lead/Admin |
+
+---
+
+## Quick Start (Phase 2)
+
+```bash
+# Backend
+pip install pymupdf aiofiles apscheduler react-dropzone
+uvicorn app.main:app --reload
+
+# Frontend
+npm install react-dropzone date-fns
+npm run dev
+```
+
+**Resume upload flow:** Intern → `/resume` page → drop PDF → PyMuPDF extracts text → Groq parses skills → merged into profile → snapshot recorded → done.
+
+**Batch match flow:** Admin → Agent Jobs page → "Run Batch Match" → background job finds all unplaced verified interns → Groq ranks teams for each → all stored as pending recs → admin/leads notified → review in Matching page.

@@ -2,41 +2,6 @@
 
 ## Complete Implementation Documentation
 
----
-
-Use this universal password for every seeded account: `password@123`
-
-**Admin**
-
-- `admin@itms.com`
-
-**Team Leads**
-
-- `lead1@itms.com`
-- `lead2@itms.com`
-- `lead3@itms.com`
-
-**Interns**
-
-1. `aarav.sharma1@itms.com`
-2. `aadhya.patel2@itms.com`
-3. `vihaan.singh3@itms.com`
-4. `ananya.gupta4@itms.com`
-5. `ishaan.mehta5@itms.com`
-6. `diya.reddy6@itms.com`
-7. `arjun.iyer7@itms.com`
-8. `kavya.nair8@itms.com`
-9. `reyansh.khanna9@itms.com`
-10. `myra.bose10@itms.com`
-11. `kabir.sharma11@itms.com`
-12. `priya.patel12@itms.com`
-13. `rohan.singh13@itms.com`
-14. `sneha.gupta14@itms.com`
-15. `neel.mehta15@itms.com`
-16. `tara.reddy16@itms.com`
-17. `yash.iyer17@itms.com`
-18. `ira.nair18@itms.com`
-
 ## Table of Contents
 
 1. [System Overview](#system-overview)
@@ -297,55 +262,57 @@ javascript
 ### Intern Endpoints
 
 | Method | Endpoint               | Description                 |
-| ------ | ---------------------- | --------------------------- |
-| GET    | `/api/v1/interns/`     | List interns (with filters) |-admin,-AI recommended only for leads
-| GET    | `/api/v1/interns/me`   | Get own profile             |-all interns
-| PUT    | `/api/v1/interns/me`   | Update own profile          |-all interns(settings page or something)
-| GET    | `/api/v1/interns/{id}` | Get intern by ID            |-admin -selects to view
+| ------ | ---------------------- | --------------------------- | ---------------------------------------- |
+| GET    | `/api/v1/interns/`     | List interns (with filters) | -admin,-AI recommended only for leads    |
+| GET    | `/api/v1/interns/me`   | Get own profile             | -all interns                             |
+| PUT    | `/api/v1/interns/me`   | Update own profile          | -all interns(settings page or something) |
+| GET    | `/api/v1/interns/{id}` | Get intern by ID            | -admin -selects to view                  |
 
 ### Team Endpoints
 
 | Method | Endpoint                                 | Description           |
-| ------ | ---------------------------------------- | --------------------- |
-| GET    | `/api/v1/teams/`                         | List teams            | admin only
-| POST   | `/api/v1/teams/`                         | Create team (admin)   | admin only
-| GET    | `/api/v1/teams/{id}`                     | Get team with members | to admin and the respective team lead  and intern if part of team
-| PUT    | `/api/v1/teams/{id}`                     | Update team           | admin,respective team lead
-| POST   | `/api/v1/teams/{id}/members/{intern_id}` | Add member            | admin,respective team lead
-| DELETE | `/api/v1/teams/{id}/members/{intern_id}` | Remove member         | admin,respective team lead
+| ------ | ---------------------------------------- | --------------------- | ---------------------------------------------------------------- |
+| GET    | `/api/v1/teams/`                         | List teams            | admin only                                                       |
+| POST   | `/api/v1/teams/`                         | Create team (admin)   | admin only                                                       |
+| GET    | `/api/v1/teams/{id}`                     | Get team with members | to admin and the respective team lead and intern if part of team |
+| PUT    | `/api/v1/teams/{id}`                     | Update team           | admin,respective team lead                                       |
+| POST   | `/api/v1/teams/{id}/members/{intern_id}` | Add member            | admin,respective team lead                                       |
+| DELETE | `/api/v1/teams/{id}/members/{intern_id}` | Remove member         | admin,respective team lead                                       |
 
 ### Matching Endpoints
 
 | Method | Endpoint                                                     | Description                 |
-| ------ | ------------------------------------------------------------ | --------------------------- |
-| GET    | `/api/v1/matching/team/{team_id}`                            | Get AI matches for team     | admin,respective team lead
-| POST   | `/api/v1/matching/team/{team_id}/intern/{intern_id}/approve` | Approve match               | admin,respective team lead
-| GET    | `/api/v1/matching/intern/{intern_id}/teams`                  | Get team matches for intern | admin, respective interns,
+| ------ | ------------------------------------------------------------ | --------------------------- | -------------------------- |
+| GET    | `/api/v1/matching/team/{team_id}`                            | Get AI matches for team     | admin,respective team lead |
+| POST   | `/api/v1/matching/team/{team_id}/intern/{intern_id}/approve` | Approve match               | admin,respective team lead |
+| GET    | `/api/v1/matching/intern/{intern_id}/teams`                  | Get team matches for intern | admin, respective interns, |
 
 ### Agent Endpoints
+
 make a subpage or something
-| Method | Endpoint                    | Description             |
+| Method | Endpoint | Description |
 | ------ | --------------------------- | ----------------------- |
-| POST   | `/api/v1/agent/chat`        | Non-streaming AI chat   | all user
-| GET    | `/api/v1/agent/chat/stream` | Streaming AI chat (SSE) | all user
-| GET    | `/api/v1/agent/insights`    | Get proactive insights  | all user
-| GET    | `/api/v1/agent/onboarding`  | Get onboarding guide    | all user
+| POST | `/api/v1/agent/chat` | Non-streaming AI chat | all user
+| GET | `/api/v1/agent/chat/stream` | Streaming AI chat (SSE) | all user
+| GET | `/api/v1/agent/insights` | Get proactive insights | all user
+| GET | `/api/v1/agent/onboarding` | Get onboarding guide | all user
 
 ### Analytics Endpoints
 
 | Method | Endpoint                     | Description           |
-| ------ | ---------------------------- | --------------------- |
-| GET    | `/api/v1/analytics/overview` | System overview stats | admin
-| GET    | `/api/v1/analytics/interns`  | Intern analytics      | admin 
-| GET    | `/api/v1/analytics/teams`    | Team analytics        | admin
+| ------ | ---------------------------- | --------------------- | ----- |
+| GET    | `/api/v1/analytics/overview` | System overview stats | admin |
+| GET    | `/api/v1/analytics/interns`  | Intern analytics      | admin |
+| GET    | `/api/v1/analytics/teams`    | Team analytics        | admin |
 
 ### Notifications Endpoints
+
 to all respectively , make a toogled sidebar view to view notific, can dismiss read notific, expire in 10 mins
-| Method | Endpoint                          | Description             |
+| Method | Endpoint | Description |
 | ------ | --------------------------------- | ----------------------- |
-| GET    | `/api/v1/notifications/`          | Get user notifications  |
-| PUT    | `/api/v1/notifications/{id}/read` | Mark as read            |
-| DELETE | `/api/v1/notifications/`          | Clear all notifications |
+| GET | `/api/v1/notifications/` | Get user notifications |
+| PUT | `/api/v1/notifications/{id}/read` | Mark as read |
+| DELETE | `/api/v1/notifications/` | Clear all notifications |
 
 ---
 
@@ -1053,6 +1020,41 @@ Interactive API documentation available at:
 ## License
 
 MIT License - See LICENSE file for details
+
+---
+
+Use this universal password for every seeded account: `password@123`
+
+**Admin**
+
+- `admin@itms.com`
+
+**Team Leads**
+
+- `lead1@itms.com`
+- `lead2@itms.com`
+- `lead3@itms.com`
+
+**Interns**
+
+1. `aarav.sharma1@itms.com`
+2. `aadhya.patel2@itms.com`
+3. `vihaan.singh3@itms.com`
+4. `ananya.gupta4@itms.com`
+5. `ishaan.mehta5@itms.com`
+6. `diya.reddy6@itms.com`
+7. `arjun.iyer7@itms.com`
+8. `kavya.nair8@itms.com`
+9. `reyansh.khanna9@itms.com`
+10. `myra.bose10@itms.com`
+11. `kabir.sharma11@itms.com`
+12. `priya.patel12@itms.com`
+13. `rohan.singh13@itms.com`
+14. `sneha.gupta14@itms.com`
+15. `neel.mehta15@itms.com`
+16. `tara.reddy16@itms.com`
+17. `yash.iyer17@itms.com`
+18. `ira.nair18@itms.com`
 
 ---
 

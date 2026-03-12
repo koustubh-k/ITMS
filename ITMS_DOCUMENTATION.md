@@ -15,8 +15,6 @@ Use this universal password for every seeded account: `password@123`
 - `lead1@itms.com`
 - `lead2@itms.com`
 - `lead3@itms.com`
-- `lead4@itms.com`
-- `lead5@itms.com`
 
 **Interns**
 
@@ -39,34 +37,22 @@ Use this universal password for every seeded account: `password@123`
 17. `yash.iyer17@itms.com`
 18. `ira.nair18@itms.com`
 
-## Latest Updates (2026-02-23)
-
-- Matching reject flow fixed in UI and backend workflow handling (lead reject works correctly on active pending proposals).
-- Agent is now personalized by role + user context and uses per-user persisted chat history.
-- Added agent history endpoints and frontend controls (load history, stream toggle, clear chat).
-- Admin dashboard is now distinct from team lead dashboard, with dedicated admin analytics blocks.
-- Added expandable job details in Agent Jobs page (`/agent-jobs/{job_id}`) for clearer auditability.
-- Added full role-based Settings page (`/settings`) for intern profile updates, lead team updates, and admin team CRUD/member management.
-- Added backend profile-management support endpoints: `PUT /api/v1/auth/me`, `GET /api/v1/auth/users` (admin).
-- Resume upload now triggers pending proposal score recalculation for that intern.
-
 ## Table of Contents
 
-1. [Latest Updates](#latest-updates-2026-02-23)
-2. [System Overview](#system-overview)
-3. [Architecture](#architecture)
-4. [Tech Stack](#tech-stack)
-5. [Database Schema](#database-schema)
-6. [API Endpoints](#api-endpoints)
-7. [Authentication Flow](#authentication-flow)
-8. [User Roles & Permissions](#user-roles--permissions)
-9. [Core Features](#core-features)
-10. [AI Integration](#ai-integration)
-11. [Frontend Components](#frontend-components)
-12. [Data Flow Diagrams](#data-flow-diagrams)
-13. [Security](#security)
-14. [Deployment](#deployment)
-15. [Future Enhancements](#future-enhancements)
+1. [System Overview](#system-overview)
+2. [Architecture](#architecture)
+3. [Tech Stack](#tech-stack)
+4. [Database Schema](#database-schema)
+5. [API Endpoints](#api-endpoints)
+6. [Authentication Flow](#authentication-flow)
+7. [User Roles & Permissions](#user-roles--permissions)
+8. [Core Features](#core-features)
+9. [AI Integration](#ai-integration)
+10. [Frontend Components](#frontend-components)
+11. [Data Flow Diagrams](#data-flow-diagrams)
+12. [Security](#security)
+13. [Deployment](#deployment)
+14. [Future Enhancements](#future-enhancements)
 
 ---
 
@@ -87,12 +73,10 @@ ITMS is a fully agentic Intern & Team Management System that leverages AI to ass
 | **Team Management**     | Create teams, set capacity, define required skills   |
 | **AI Matching**         | Groq-powered skill-based matching suggestions        |
 | **Agentic AI**          | Context-aware chat assistant per role                |
-| **Agent History**       | Per-user persisted chat history + optional SSE chat  |
 | **Proactive Insights**  | AI flags under-skilled teams, idle interns           |
 | **Smart Onboarding**    | AI-guided step-by-step onboarding                    |
 | **Streaming Responses** | Real-time AI responses via SSE                       |
 | **Notifications**       | In-app alerts for matching, team updates             |
-| **Role Settings**       | Role-specific settings and management surface         |
 | **Audit Logging**       | Track all sensitive operations                       |
 
 ---
@@ -296,234 +280,72 @@ javascript
 }
 ```
 
-### Skill History Collection (Phase 2)
-
-```
-javascript
-{
-  _id: ObjectId,
-  snapshot_id: String (unique),
-  user_id: String (ref: Users),
-  skill_name: String,
-  level: String (beginner|intermediate|advanced),
-  source: String (manual|resume|ai-inferred),
-  recorded_at: DateTime
-}
-```
-
-### Resume Parses Collection (Phase 2)
-
-```
-javascript
-{
-  _id: ObjectId,
-  parse_id: String (unique),
-  user_id: String (ref: Users),
-  raw_text_length: Number,
-  extracted_skills: [Object],
-  extracted_domain: String,
-  confidence: Number,
-  summary: String,
-  parsed_at: DateTime
-}
-```
-
-### Match Proposals Collection (Phase 2)
-
-```
-javascript
-{
-  _id: ObjectId,
-  proposal_id: String (unique),
-  team_id: String (ref: Teams),
-  intern_profile_id: String (ref: Interns),
-  intern_user_id: String (ref: Users),
-  status: String (pending_lead|pending_intern|accepted|lead_rejected|intern_rejected),
-  match_score: Number,
-  match_reason: String,
-  lead_approved: Boolean,
-  intern_approved: Boolean,
-  source: String (team_suggested|intern_request|auto_approved|auto_queue),
-  created_at: DateTime,
-  updated_at: DateTime
-}
-```
-
-### Agent Jobs Collection (Phase 2)
-
-```
-javascript
-{
-  _id: ObjectId,
-  job_id: String (unique),
-  type: String (batch_match|skill_scan|gap_alert),
-  status: String (running|completed|failed),
-  triggered_by: String,
-  result: Object,
-  created_at: DateTime,
-  completed_at: DateTime
-}
-```
-
-### Agent Memory Collection (Phase 2)
-
-```
-javascript
-{
-  _id: ObjectId,
-  user_id: String (ref: Users),
-  key: String,
-  value: Any,
-  updated_at: DateTime
-}
-```
-
 ---
 
 ## API Endpoints
 
 ### Authentication Endpoints
 
-| Method | Endpoint                | Description                    | Access |
-| ------ | ----------------------- | ------------------------------ | ------ |
-| POST   | `/api/v1/auth/register` | Register new user              | Public |
-| POST   | `/api/v1/auth/login`    | Login (sets httpOnly cookies)  | Public |
-| POST   | `/api/v1/auth/logout`   | Logout (clears cookies)        | Authenticated |
-| POST   | `/api/v1/auth/refresh`  | Refresh access token           | Cookie refresh token |
-| GET    | `/api/v1/auth/me`       | Get current user               | Authenticated |
-| PUT    | `/api/v1/auth/me`       | Update current user basic profile (name/avatar) | Authenticated |
-| GET    | `/api/v1/auth/users`    | List users with optional role filter | Admin |
+| Method | Endpoint                | Description                   |
+| ------ | ----------------------- | ----------------------------- |
+| POST   | `/api/v1/auth/register` | Register new user             |
+| POST   | `/api/v1/auth/login`    | Login (sets httpOnly cookies) |
+| POST   | `/api/v1/auth/logout`   | Logout (clears cookies)       |
+| POST   | `/api/v1/auth/refresh`  | Refresh access token          |
+| GET    | `/api/v1/auth/me`       | Get current user              |
 
 ### Intern Endpoints
 
-| Method | Endpoint               | Description | Access |
-| ------ | ---------------------- | ----------- | ------ |
-| GET    | `/api/v1/interns/`     | List interns (with filters) | Admin, Team Lead (AI-recommended only for their teams) |
-| GET    | `/api/v1/interns/me`   | Get own profile | Intern |
-| PUT    | `/api/v1/interns/me`   | Update own profile | Intern |
-| GET    | `/api/v1/interns/{id}` | Get intern by ID | Admin |
-| POST   | `/api/v1/interns/`     | Create intern profile directly | Admin |
-| POST   | `/api/v1/interns/questionnaire/generate` | Generate skill questionnaire with web context | Intern |
-| POST   | `/api/v1/interns/questionnaire/submit` | Submit answers and update inferred skill level | Intern |
+| Method | Endpoint               | Description                 |
+| ------ | ---------------------- | --------------------------- |
+| GET    | `/api/v1/interns/`     | List interns (with filters) |-admin,-AI recommended only for leads
+| GET    | `/api/v1/interns/me`   | Get own profile             |-all interns
+| PUT    | `/api/v1/interns/me`   | Update own profile          |-all interns(settings page or something)
+| GET    | `/api/v1/interns/{id}` | Get intern by ID            |-admin -selects to view
 
 ### Team Endpoints
 
-| Method | Endpoint                                 | Description | Access |
-| ------ | ---------------------------------------- | ----------- | ------ |
-| GET    | `/api/v1/teams/`                         | List all teams | Admin |
-| GET    | `/api/v1/teams/my`                       | List own teams | Team Lead, Admin |
-| POST   | `/api/v1/teams/`                         | Create team | Admin |
-| GET    | `/api/v1/teams/{id}`                     | Get team with members | Admin, Respective Team Lead, Intern if active team member |
-| PUT    | `/api/v1/teams/{id}`                     | Update team | Admin, Respective Team Lead |
-| DELETE | `/api/v1/teams/{id}`                     | Delete team | Admin |
-| POST   | `/api/v1/teams/{id}/members/{intern_id}` | Add member | Admin, Respective Team Lead |
-| DELETE | `/api/v1/teams/{id}/members/{intern_id}` | Remove member | Admin, Respective Team Lead |
-| GET    | `/api/v1/teams/intern/{intern_id}/teams` | Intern memberships | Admin, Team Lead, Self Intern |
+| Method | Endpoint                                 | Description           |
+| ------ | ---------------------------------------- | --------------------- |
+| GET    | `/api/v1/teams/`                         | List teams            | admin only
+| POST   | `/api/v1/teams/`                         | Create team (admin)   | admin only
+| GET    | `/api/v1/teams/{id}`                     | Get team with members | to admin and the respective team lead  and intern if part of team
+| PUT    | `/api/v1/teams/{id}`                     | Update team           | admin,respective team lead
+| POST   | `/api/v1/teams/{id}/members/{intern_id}` | Add member            | admin,respective team lead
+| DELETE | `/api/v1/teams/{id}/members/{intern_id}` | Remove member         | admin,respective team lead
 
 ### Matching Endpoints
 
-| Method | Endpoint                                                     | Description | Access |
-| ------ | ------------------------------------------------------------ | ----------- | ------ |
-| GET    | `/api/v1/matching/team/{team_id}`                            | Get AI proposals for team | Admin, Respective Team Lead |
-| POST   | `/api/v1/matching/team/{team_id}/intern/{intern_id}/approve` | Lead/admin approval step | Admin, Respective Team Lead |
-| POST   | `/api/v1/matching/team/{team_id}/auto-approve`               | Auto-approve top N | Admin, Respective Team Lead |
-| POST   | `/api/v1/matching/proposals/{proposal_id}/lead-reject`       | Reject by lead/admin (supports active pending states; auto-queue can offer next candidate) | Admin, Respective Team Lead |
-| GET    | `/api/v1/matching/me/proposals`                              | Intern proposal list | Intern |
-| POST   | `/api/v1/matching/proposals/{proposal_id}/intern-approve`    | Intern approval step | Intern (owner only) |
-| POST   | `/api/v1/matching/proposals/{proposal_id}/intern-reject`     | Intern reject step | Intern (owner only) |
-| GET    | `/api/v1/matching/me/team-suggestions`                       | Team suggestions for intern | Intern |
-| POST   | `/api/v1/matching/team/{team_id}/request`                    | Intern requests a team | Intern |
-| GET    | `/api/v1/matching/intern/{intern_id}/teams`                  | Get team matches for intern | Admin, Respective Intern |
-| GET    | `/api/v1/matching/proposals`                                 | Proposal feed | Admin, Team Lead (own teams), Intern (own proposals) |
-| POST   | `/api/v1/matching/recalculate-scores`                        | Recalculate active proposal scores | Admin |
+| Method | Endpoint                                                     | Description                 |
+| ------ | ------------------------------------------------------------ | --------------------------- |
+| GET    | `/api/v1/matching/team/{team_id}`                            | Get AI matches for team     | admin,respective team lead
+| POST   | `/api/v1/matching/team/{team_id}/intern/{intern_id}/approve` | Approve match               | admin,respective team lead
+| GET    | `/api/v1/matching/intern/{intern_id}/teams`                  | Get team matches for intern | admin, respective interns,
 
 ### Agent Endpoints
-
-| Method | Endpoint                    | Description | Access |
-| ------ | --------------------------- | ----------- | ------ |
-| POST   | `/api/v1/agent/chat`        | Non-streaming AI chat | Intern, Team Lead, Admin |
-| GET    | `/api/v1/agent/chat/stream` | Streaming AI chat (SSE) | Intern, Team Lead, Admin |
-| GET    | `/api/v1/agent/history`     | Get per-user persisted chat history | Intern, Team Lead, Admin |
-| DELETE | `/api/v1/agent/history`     | Clear current user's chat history | Intern, Team Lead, Admin |
-| GET    | `/api/v1/agent/insights`    | Get proactive insights | Intern, Team Lead, Admin |
-| GET    | `/api/v1/agent/onboarding`  | Get onboarding guide | Intern, Team Lead, Admin |
-| GET    | `/api/v1/agent/memory`      | Get stored AI memories | Intern, Team Lead, Admin |
-| DELETE | `/api/v1/agent/memory/{key}`| Remove one memory item | Intern, Team Lead, Admin |
+make a subpage or something
+| Method | Endpoint                    | Description             |
+| ------ | --------------------------- | ----------------------- |
+| POST   | `/api/v1/agent/chat`        | Non-streaming AI chat   | all user
+| GET    | `/api/v1/agent/chat/stream` | Streaming AI chat (SSE) | all user
+| GET    | `/api/v1/agent/insights`    | Get proactive insights  | all user
+| GET    | `/api/v1/agent/onboarding`  | Get onboarding guide    | all user
 
 ### Analytics Endpoints
 
-| Method | Endpoint                          | Description | Access |
-| ------ | --------------------------------- | ----------- | ------ |
-| GET    | `/api/v1/analytics/dashboard`     | Dashboard stats | Team Lead, Admin |
-| GET    | `/api/v1/analytics/workflow`      | AI workflow counters | Team Lead, Admin |
-| GET    | `/api/v1/analytics/skills`        | Skill distribution analysis | Team Lead, Admin |
-| GET    | `/api/v1/analytics/trends`        | Audit activity trend lines | Team Lead, Admin |
-| GET    | `/api/v1/analytics/multi-team-stats` | Multi-team placement stats | Admin |
-| GET    | `/api/v1/analytics/overview`      | System overview stats | Admin |
-| GET    | `/api/v1/analytics/interns`       | Intern analytics | Admin |
-| GET    | `/api/v1/analytics/teams`         | Team analytics | Admin |
-
-### Resume Endpoints
-
-| Method | Endpoint                 | Description | Access |
-| ------ | ------------------------ | ----------- | ------ |
-| POST   | `/api/v1/resume/upload`  | Parse PDF resume, merge profile, create skill snapshot, recalculate pending match scores | Intern |
-| GET    | `/api/v1/resume/history` | Last 10 resume parse records | Intern |
-
-### Skill Progress Endpoints
-
-| Method | Endpoint                               | Description | Access |
-| ------ | -------------------------------------- | ----------- | ------ |
-| GET    | `/api/v1/skills/progression`           | Current intern skill progression timeline | Intern |
-| GET    | `/api/v1/skills/progression/{intern_id}` | Skill progression by intern | Team Lead, Admin |
-| POST   | `/api/v1/skills/update`                | Manual skills update + snapshot | Intern |
-| POST   | `/api/v1/skills/confirm-inferred`      | Confirm AI inferred skills | Intern |
-
-### Export Endpoints
-
-| Method | Endpoint                         | Description | Access |
-| ------ | -------------------------------- | ----------- | ------ |
-| GET    | `/api/v1/exports/available-types` | List downloadable export types | Admin |
-| GET    | `/api/v1/exports/csv`           | Download CSV by type | Admin |
-
-### Agent Jobs Endpoints
-
-| Method | Endpoint                         | Description | Access |
-| ------ | -------------------------------- | ----------- | ------ |
-| POST   | `/api/v1/agent-jobs/batch-match` | Trigger autonomous batch matching | Admin |
-| POST   | `/api/v1/agent-jobs/skill-scan`  | Trigger team skill gap scan | Admin |
-| GET    | `/api/v1/agent-jobs/`           | List recent autonomous jobs | Admin |
-| GET    | `/api/v1/agent-jobs/{job_id}`   | Get a single job details | Admin |
+| Method | Endpoint                     | Description           |
+| ------ | ---------------------------- | --------------------- |
+| GET    | `/api/v1/analytics/overview` | System overview stats | admin
+| GET    | `/api/v1/analytics/interns`  | Intern analytics      | admin 
+| GET    | `/api/v1/analytics/teams`    | Team analytics        | admin
 
 ### Notifications Endpoints
-
-| Method | Endpoint                          | Description | Access |
-| ------ | --------------------------------- | ----------- | ------ |
-| GET    | `/api/v1/notifications/`          | Get active user notifications | Intern, Team Lead, Admin |
-| GET    | `/api/v1/notifications/unread-count` | Unread active count | Intern, Team Lead, Admin |
-| PUT    | `/api/v1/notifications/{id}/read` | Mark one as read | Intern, Team Lead, Admin |
-| POST   | `/api/v1/notifications/{id}/read` | Legacy mark-as-read compatibility endpoint | Intern, Team Lead, Admin |
-| POST   | `/api/v1/notifications/read-all`  | Mark all active notifications as read | Intern, Team Lead, Admin |
-| DELETE | `/api/v1/notifications/{id}`      | Dismiss one read notification | Intern, Team Lead, Admin |
-| DELETE | `/api/v1/notifications/`          | Clear all notifications | Intern, Team Lead, Admin |
-
-Notes:
-
-- Notifications are considered active for 10 minutes from `created_at`.
-- Expired notifications are excluded at query time and removed by TTL index.
-
-### Frontend Route Access
-
-| Frontend Route | Purpose | Access |
-| -------------- | ------- | ------ |
-| `/dashboard` | Role-based summary and insights | Intern, Team Lead, Admin |
-| `/agent` | AI assistant subpage (chat + insights + onboarding + memory) | Intern, Team Lead, Admin |
-| `/matching` | Two-way approval matching workflow | Intern, Team Lead, Admin |
-| `/notifications` | Notification inbox (toggle unread/all, mark read, dismiss read) | Intern, Team Lead, Admin |
-| `/resume` | Resume upload and parse | Intern |
-| `/skills` | Skill progression timeline | Intern |
-| `/settings` | Role-based settings (profile/team/admin management) | Intern, Team Lead, Admin |
-| `/agent-jobs` | Autonomous jobs control center | Admin |
+to all respectively , make a toogled sidebar view to view notific, can dismiss read notific, expire in 10 mins
+| Method | Endpoint                          | Description             |
+| ------ | --------------------------------- | ----------------------- |
+| GET    | `/api/v1/notifications/`          | Get user notifications  |
+| PUT    | `/api/v1/notifications/{id}/read` | Mark as read            |
+| DELETE | `/api/v1/notifications/`          | Clear all notifications |
 
 ---
 
@@ -611,25 +433,19 @@ Notes:
 
 ### Permission Matrix
 
-| Feature | Admin | Team Lead | Intern |
-| ------- | ----- | --------- | ------ |
-| Create Team | Yes | No | No |
-| Delete Team | Yes | No | No |
-| Update Team | Yes | Yes (own team) | No |
-| Add/Remove Team Member | Yes | Yes (own team) | No |
-| View Teams | All teams | Own teams only | Only teams where intern is a member |
-| List Interns | All interns | AI-recommended interns for own teams | No |
-| Approve Team-Initiated Match | Yes | Yes (own team) | No |
-| Approve/Reject Proposal as Intern | No | No | Yes (own proposals only) |
-| View Analytics | All analytics | Dashboard/workflow/skills/trends | No |
-| Trigger Agent Jobs | Yes | No | No |
-| Manage Own Account Profile (`/auth/me`) | Yes | Yes | Yes |
-| Manage Intern Profile (`/interns/me`) | No | No | Yes |
-| Manage Team Settings (own/all by role) | Yes (all teams) | Yes (own teams) | No |
-| Resume Upload | No | No | Yes |
-| Skill Progress | Yes (by intern) | Yes (by intern) | Yes (self) |
-| Chat with AI Agent | Yes | Yes | Yes |
-| Notifications Center | Yes | Yes | Yes |
+| Feature            | Admin | Team Lead     | Intern |
+| ------------------ | ----- | ------------- | ------ |
+| Create Team        | ✅    | ❌            | ❌     |
+| Delete Team        | ✅    | ❌            | ❌     |
+| Add Team Member    | ✅    | ✅ (own team) | ❌     |
+| Remove Team Member | ✅    | ✅ (own team) | ❌     |
+| View All Teams     | ✅    | ✅            | ✅     |
+| Use AI Matching    | ✅    | ✅            | ❌     |
+| Approve Match      | ✅    | ✅            | ❌     |
+| View Analytics     | ✅    | ✅ (own team) | ❌     |
+| Manage Profile     | ✅    | ✅            | ✅     |
+| Chat with AI       | ✅    | ✅            | ✅     |
+| View Notifications | ✅    | ✅            | ✅     |
 
 ---
 
@@ -728,7 +544,7 @@ Notes:
 
 ### 5. Agentic AI Assistant
 
-The AI assistant adapts behavior based on the logged-in user's role and personal context, and keeps per-user persisted chat history.
+The AI assistant adapts its behavior based on the user's role:
 
 #### Intern Role
 
@@ -750,22 +566,6 @@ The AI assistant adapts behavior based on the logged-in user's role and personal
 - Utilization analytics
 - User management guidance
 - Optimization suggestions
-
-#### Agent History + Memory
-
-- Each user has isolated chat history persisted in `agent_chats` (`/api/v1/agent/history`).
-- Chat history can be cleared per user (`DELETE /api/v1/agent/history`).
-- Lightweight key-value memory is stored separately in `agent_memory` (`/api/v1/agent/memory`).
-
-### 6. Role-Specific Dashboards + Settings
-
-- **Admin dashboard**: uses `/analytics/overview`, `/analytics/interns`, `/analytics/teams`, workflow counters, and expandable agent-job details.
-- **Team lead dashboard**: focuses on own teams, own proposal queue, team capacity, and lead-scoped insights.
-- **Intern dashboard**: focuses on profile readiness, questionnaire-driven skill growth, and personal insights.
-- **Settings page (`/settings`)**:
-  - Intern: own profile + skills + availability
-  - Team lead: own team updates + member management
-  - Admin: full team CRUD, team lead assignment, and intern inspector tools
 
 ---
 
@@ -819,52 +619,54 @@ The system automatically generates insights based on:
 
 ## Frontend Components
 
-### Current Routes (React Router)
+### Page Structure
 
-| Route | Page | Access |
-| ----- | ---- | ------ |
-| /login | LoginPage.tsx | Public |
-| /register | RegisterPage.tsx | Public |
-| /dashboard | DashboardPage.tsx | Intern, Team Lead, Admin |
-| /agent | AgentPage.tsx | Intern, Team Lead, Admin |
-| /matching | MatchingPage.tsx | Intern, Team Lead, Admin |
-| /notifications | NotificationsPage.tsx | Intern, Team Lead, Admin |
-| /resume | ResumeUploadPage.tsx | Intern |
-| /skills | SkillProgressPage.tsx | Intern |
-| /settings | SettingsPage.tsx | Intern, Team Lead, Admin |
-| /agent-jobs | AgentJobsPage.tsx | Admin |
+```
+┌─────────────────────────────────────────────────────────┐
+│                     App.tsx                              │
+│  ┌─────────────────────────────────────────────────────┐│
+│  │               React Router                          ││
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ││
+│  │  │/        │ │/login   │ │/register│ │/dashboard│ ││
+│  │  └─────────┘ └─────────┘ └─────────┘ └─────────┘ ││
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────────────────┐ ││
+│  │  │/teams   │ │/teams/: │ │/matching/team/:id   │ ││
+│  │  │         │ │id       │ │                     │ ││
+│  │  └─────────┘ └─────────┘ └─────────────────────┘ ││
+│  └─────────────────────────────────────────────────────┘│
+└─────────────────────────────────────────────────────────┘
+```
 
-### Shared Components
+### Key Components
 
-| Component | Purpose |
-| --------- | ------- |
-| Layout.tsx | Top nav, role-aware sidebar, notification badge |
-| GlowCard.tsx | Elevated card shell for dashboard and workflows |
-| TimelineCard.tsx | Skill progression timeline visualization |
-| AIWorkflowVisualizer.tsx | Visual summary of AI matching pipeline |
-| AgentMemoryPanel.tsx | View/remove stored memory keys from AI context |
-| SkillQuestionnairePanel.tsx | Dynamic skill-assessment questionnaire UI |
+| Component               | Description                           |
+| ----------------------- | ------------------------------------- |
+| `Layout.tsx`            | Main layout with sidebar, header      |
+| `DashboardPage.tsx`     | Role-specific dashboard with insights |
+| `MatchingPage.tsx`      | AI-powered matching interface         |
+| `AIChat.tsx`            | Streaming chat component              |
+| `ProactiveInsights.tsx` | AI-generated suggestions              |
+| `LoginPage.tsx`         | Login form                            |
+| `RegisterPage.tsx`      | Registration form                     |
 
-### Zustand Stores
+### State Management (Zustand)
 
-| Store | Responsibility |
-| ----- | -------------- |
-| authStore.ts | Session bootstrap, login/logout/register, current user |
-| dashboardStore.ts | Role-specific dashboard state (intern/lead/admin) + analytics aggregation |
-| matchingStore.ts | Team/intern matching state, proposals, approvals |
-| agentStore.ts | Agent chat history, per-user message state, streaming toggle, onboarding/insights |
-| agentJobsStore.ts | Admin autonomous job trigger/status state |
+```
+typescript
+// Auth Store Structure
+interface AuthState {
+  user: User | null;
+  token: string | null;
+  isAuthenticated: boolean;
 
-### Frontend Notes
-
-- Team leads use /teams/my in stores to avoid unauthorized access to admin-only /teams/.
-- Notifications page supports unread toggle, mark read, dismiss read notifications, and clear all.
-- Notification badge refreshes on timer and on explicit page actions via the notifications:updated event.
-- Settings page wires role-specific flows:
-  - Intern: `/auth/me`, `/interns/me`, `/matching/intern/{intern_id}/teams`, `/teams/intern/{intern_id}/teams`
-  - Team lead: `/teams/my`, `/teams/{id}`, team member add/remove routes
-  - Admin: full team CRUD + intern inspector + suggested team checks
-- Agent page loads persisted chat history on entry and supports both normal chat and SSE stream mode.
+  // Actions
+  login: (credentials) => Promise<void>;
+  logout: () => Promise<void>;
+  register: (userData) => Promise<void>;
+  refreshToken: () => Promise<void>;
+  checkAuth: () => Promise<void>;
+}
+```
 
 ---
 
@@ -977,12 +779,10 @@ The system automatically generates insights based on:
 | **Password Hashing**  | bcrypt with salt                  |
 | **JWT Expiry**        | 30-minute access tokens           |
 | **Token Rotation**    | 7-day refresh tokens              |
-| **Password Limit Guard** | Password length capped to 72 bytes before bcrypt |
 | **Role-Based Access** | Server-side RBAC on all endpoints |
 | **Input Validation**  | Pydantic models                   |
 | **CORS**              | Restricted to frontend origin     |
 | **Audit Logging**     | All sensitive operations tracked  |
-| **Notification Expiry** | MongoDB TTL index + active-window filtering (10 minutes) |
 
 ### Cookie Security
 
@@ -1000,12 +800,11 @@ response.set_cookie(
 
 ### PII Safety in AI Prompts
 
-AI prompt context is scoped to the current authenticated user:
+AI prompts only include:
 
-- Intern: own profile, own skills, own memberships
-- Team lead: own teams, team capacity, team requirements
-- Admin: system-level aggregate metrics
-- Memory/history are isolated by `user_id`; no cross-user chat history is mixed
+- Skills (not names)
+- Team requirements (not personal info)
+- Domain knowledge (not PII)
 
 ---
 
@@ -1015,68 +814,75 @@ AI prompt context is scoped to the current authenticated user:
 
 This section explains how to set up and run the ITMS application locally.
 
-#### 1. Backend Setup
+#### 1. Clone and Setup
 
-```bash
-cd itms/backend
+```
+bash
+# Navigate to project directory
+cd itms
+
+# Backend setup
+cd backend
+
+# Create virtual environment
 python -m venv venv
+
+# Activate virtual environment (Windows)
 venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# Activate virtual environment (Linux/Mac)
+source venv/bin/activate
+pip install -r requirements.txt
 ```
 
-#### 2. Configure Backend Environment
+#### 2. Configure Environment Variables
 
-Create `backend/.env` with at least:
+Create a `.env` file in the `backend/` directory:
 
-```env
+```
+env
+# MongoDB
 MONGO_URL=mongodb://localhost:27017/itms
-SECRET_KEY=change-this-in-production
-GROQ_API_KEY=gsk_your_key_here
+
+# JWT Secrets
+SECRET_KEY=your-super-secret-key-change-in-production
+
+# Groq AI (get from console.groq.com)
+GROQ_API_KEY=gsk_your-groq-api-key-here
+
+# CORS
 FRONTEND_URL=http://localhost:5173
+
+# App
 APP_ENV=development
 DEBUG=true
 ```
 
-Notes:
+#### 3. Run the Backend
 
-- Keep `MONGO_URL` in standard URI format (for example `mongodb://localhost:27017/itms`), not path-only values.
-- Backend also accepts DB name from URI and falls back safely if omitted.
-
-#### 3. Seed Test Data
-
-```bash
-cd itms/backend
-venv\Scripts\python.exe seed.py
+```
+bash
+# With virtual environment activated
+uvicorn app.main:app --reload --port 8000
 ```
 
-Seeded login password for all users: `password@123`.
+The backend will be available at: http://127.0.0.1:8000
 
-#### 4. Run Backend
+#### 4. Run the Frontend
 
-```bash
-cd itms/backend
-venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
+bash
+# Navigate to frontend directory
+cd ../frontend
 
-Backend URL: `http://127.0.0.1:8000`
-
-#### 5. Frontend Setup + Run
-
-```bash
-cd itms/frontend
+# Install dependencies
 npm install
+
+# Start development server
 npm run dev
 ```
 
-Frontend URL: `http://localhost:5173`
-
-#### 6. Optional Smoke Test
-
-With backend running and seeded data loaded:
-
-```bash
-cd itms/backend
-venv\Scripts\python.exe smoke_test_phase2.py --base-url http://127.0.0.1:8000
-```
+The frontend will be available at: http://localhost:5173
 
 ### Virtual Environment Management
 
@@ -1200,17 +1006,17 @@ npm run dev
 
 ## Future Enhancements
 
-### Phase 3 (Backlog Ideas)
+### Phase 2 (Planned)
 
 | Feature                 | Description                   |
 | ----------------------- | ----------------------------- |
+| Resume Uploads          | PDF resume storage            |
 | Email Notifications     | SMTP integration              |
 | OAuth2/OIDC             | Social login (Google, GitHub) |
 | Object Storage          | S3 for file uploads           |
+| Export to CSV           | Data export functionality     |
 | Real-time Notifications | WebSocket push notifications  |
 | Calendar Integration    | Scheduling availability       |
-| Bulk User Ops           | Admin bulk invite/disable workflows |
-| SLA Monitors            | Alerting for stale approvals and queue latency |
 
 ### Potential Improvements
 
@@ -1250,5 +1056,5 @@ MIT License - See LICENSE file for details
 
 ---
 
-_Last Updated: 2026-02-23_
-_Version: 2.0.0_
+_Last Updated: 2024_
+_Version: 1.0.0_
